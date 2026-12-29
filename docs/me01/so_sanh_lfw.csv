@@ -1,0 +1,6 @@
+﻿condition,label,lfw_gen_sim_mean,person_gen_sim_mean,lfw_frr,person_frr
+chuan,"Đủ sáng (chuẩn, ảnh webcam thật)",0.7662,0.9092,0.0167,0.0
+thieu_sang,Thiếu sáng (mô phỏng),0.6682,0.7858,0.0375,0.0
+goc_nghieng,Nghiêng / quay đầu (mô phỏng),0.6764,0.7988,0.0083,0.0
+khoang_cach,Xa — place_far nguyên ảnh (khắc nghiệt),0.6023,0.3831,0.0292,0.5
+mo,Ảnh mờ (mô phỏng),0.5417,0.7707,0.0875,0.0

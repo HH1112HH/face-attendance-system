@@ -1,0 +1,8 @@
+﻿condition,label,n,det_rate,CA,FR,MI,sim_person_mean,sim_person_min,sim_person_max,max_sim_lfw,face_px_mean,brightness_mean
+chuan,"Đủ sáng (chuẩn, ảnh webcam thật)",8,1.0,8,0,0,0.9092,0.8861,0.9606,0.1412,142.3,154.7
+thieu_sang,Thiếu sáng (mô phỏng),8,1.0,8,0,0,0.7858,0.7425,0.8253,0.1576,140.8,27.4
+goc_nghieng,Nghiêng / quay đầu (mô phỏng),8,1.0,8,0,0,0.7988,0.7729,0.8179,0.1417,122.0,167.3
+mo,Ảnh mờ (mô phỏng),8,1.0,8,0,0,0.7707,0.67,0.8374,0.1393,143.2,154.7
+khoang_cach,Xa — place_far nguyên ảnh (khắc nghiệt),8,1.0,4,4,0,0.3831,0.2532,0.5185,0.118,9.8,25.5
+khoang_cach_vua,Xa vừa — crop 1.6x quanh mặt,8,1.0,8,0,0,0.7837,0.736,0.8137,0.1446,22.2,25.5
+khoang_cach_lfw,Xa như LFW — crop 1.05x quanh mặt,8,1.0,8,0,0,0.8702,0.8455,0.9206,0.1398,33.5,25.4

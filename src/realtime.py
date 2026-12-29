@@ -21,7 +21,8 @@ from typing import Deque, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .attendance import AttendanceSystem, FaceMatch, FrameRecognition, vote_matches
+from .attendance import (AttendanceSession, AttendanceSystem, FaceMatch,  # noqa: E402
+                         FrameRecognition, vote_matches)
 from .database import MatchResult
 from .face_engine import FaceDetection, FaceResult
 
@@ -140,6 +141,54 @@ def associate_tracks(tracks: Sequence[Track], detections: Sequence[FaceDetection
 # ---------------------------------------------------------------------------
 # Luồng nhận diện realtime
 # ---------------------------------------------------------------------------
+# Tham số mặc định của luồng realtime (phải khớp configs/default.yaml -> mục realtime)
+REALTIME_DEFAULTS = {
+    "det_size": 320, "det_size_far": 640, "far_face_px": 100.0,
+    "det_interval": 2, "rec_interval": 6, "track_iou": 0.35, "max_miss": 6,
+    "vote_frames": 3, "smooth_bbox": 0.5, "max_embeds_per_frame": 1, "use_gates": True,
+}
+
+
+def build_realtime_params(rt_cfg: Optional[dict] = None, **overrides) -> dict:
+    """Gộp tham số realtime: default < khối `realtime` trong cấu hình < `overrides` (CLI).
+
+    Các khóa không thuộc RealtimeAttendance (vd onnx_threads, cv_threads) bị bỏ qua.
+    """
+    params = dict(REALTIME_DEFAULTS)
+    rt_cfg = rt_cfg or {}
+    for k in REALTIME_DEFAULTS:
+        if rt_cfg.get(k) is not None:
+            params[k] = rt_cfg[k]
+    params.update({k: v for k, v in overrides.items() if v is not None and k in REALTIME_DEFAULTS})
+    return params
+
+
+def build_realtime(system: AttendanceSystem, rt_cfg: Optional[dict] = None,
+                   **overrides) -> "RealtimeAttendance":
+    """Tạo RealtimeAttendance từ cấu hình + override (cú pháp như build_realtime_params)."""
+    return RealtimeAttendance(system, **build_realtime_params(rt_cfg, **overrides))
+
+
+def perform_checkin(rt: "RealtimeAttendance", session: AttendanceSession, frame_bgr,
+                    when, ignore_quality: bool = False, source: str = "webcam") -> str:
+    """Chốt 1 lượt điểm danh trên khung hiện tại (nút bấm / SPACE).
+
+    Buộc detect + trích embedding mới (`force_embed=True`) rồi dùng kết quả bình chọn
+    đa khung của `rt`; ghi vào `session` và trả về chuỗi thông báo để hiển thị.
+    """
+    fr = rt.process(frame_bgr, force_embed=True)
+    if fr.quality_flags and not ignore_quality:
+        return "Khong dat chat luong: " + ", ".join(fr.quality_flags) + " -> chup lai"
+    if fr.best is not None and fr.best.accepted and fr.best.person_id:
+        ev = session.record(fr.best, when, source=source)
+        if ev is None:
+            return "Bo qua (cooldown)"
+        return f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
+    sim = float(fr.best.similarity) if fr.best is not None else 0.0
+    session.record_unknown(sim, when, source=source)
+    return f"Nguoi la ({sim:.2f}) - da ghi log"
+
+
 class RealtimeAttendance:
     """Nhận diện realtime có tracking + cache embedding + bình chọn đa khung."""
 
@@ -364,6 +413,15 @@ class LatestFrameCamera(threading.Thread):
                 self._latest = (self._seq, frame, time.time())
                 self.frames_read += 1
                 self._cond.notify_all()
+
+    @property
+    def failed(self) -> bool:
+        """True khi đọc camera thất bại/đã đóng."""
+        return self._failed
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop_event.is_set()
 
     def latest(self, after_seq: int = -1,
                timeout: Optional[float] = None) -> Optional[Tuple[int, np.ndarray, float]]:

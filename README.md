@@ -29,6 +29,7 @@ face-attendance-system/
 │   ├── database.py               # FaceDatabase: template trung bình 512-d, so khớp cosine
 │   ├── attendance.py             # nghiệp vụ chấm công, bình chọn đa khung, xuất CSV/Excel
 │   ├── realtime.py               # luồng webcam tối ưu: camera thread, IoU tracking, cache embedding, vote
+│   ├── overlay.py                # vẽ overlay lên khung camera (dùng chung cho cửa sổ + GUI)
 │   └── metrics.py                # Wilson CI, Wilson/ROC-AUC, confusion...
 ├── scripts/
 │   ├── download_lfw.py           # tải + giải nén LFW-funneled (243 MB)
@@ -38,9 +39,12 @@ face-attendance-system/
 │   ├── make_figures.py           # vẽ toàn bộ hình cho báo cáo (ra bao_cao/figures/)
 │   ├── register_faces.py         # đăng ký người dùng mới từ ảnh
 │   ├── attendance_images.py      # chấm công từ danh sách ảnh (xuất CSV + Excel)
-│   ├── attendance_webcam.py      # chấm công realtime qua webcam (luồng tối ưu, có FPS overlay, --stats)
-│   └── capture_dataset.py        # công cụ chụp ảnh cho 3 thành viên theo điều kiện (có --consent)
-├── tests/                        # 46 kiểm thử đơn vị (unittest): test_core.py (16) + test_realtime.py (30)
+│   ├── attendance_webcam.py      # chấm công realtime qua webcam (luồng tối ưu, có FPS overlay, --stats, --gui)
+│   ├── attendance_gui.py         # giao diện nút bấm (Tkinter): Điểm danh / Tự động / Mở báo cáo / Thoát
+│   ├── evaluate_new_member.py    # đánh giá khuôn mặt thành viên mới trên DB LFW (CSV + Markdown)
+│   └── capture_dataset.py        # công cụ chụp ảnh cho thành viên theo điều kiện (có --consent)
+├── docs/me01/                    # kết quả thử nghiệm thêm khuôn mặt ME01 (báo cáo + CSV, không có ảnh)
+├── tests/                        # 72 kiểm thử đơn vị: test_core (16), test_realtime (30), test_evaluate_new_member (14), test_overlay_and_checkin (12)
 ├── data/                         # (tự sinh, không nằm trong repo) lfw/, nhom_photos/
 ├── models/                       # (tự tải lần đầu, không nằm trong repo) buffalo_l
 └── outputs/                      # (tự sinh, không nằm trong repo)
@@ -151,6 +155,26 @@ Ví dụ đo tốc độ trên máy CPU 8 nhân / 12 luồng (Core i5-12450HX, 1
 
 Nếu máy vẫn chậm, giảm tải theo thứ tự: `--det-size 256`, `--det-interval 3`, `--rec-interval 8`, hoặc tăng `onnx_threads` trong config.
 
+### 5.5. Giao diện nút bấm (Tkinter)
+
+Chạy bằng cờ `--gui` của `attendance_webcam.py` hoặc chạy trực tiếp `attendance_gui.py` (tham số giống nhau):
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name phien_gui --time 07:05 --auto
+```
+
+Cửa sổ gồm: video nhận diện bên trái; bên phải là **thông tin phiên, nút bấm, bảng điểm danh trực tiếp
+(Mã/Họ tên/Trạng thái/Giờ vào/Similarity) và nhật ký phiên**. Nút bấm: **📷 Điểm danh**, **🔄 Tự động BẬT/TẮT**,
+**📂 Mở thư mục báo cáo**, **⏹ Thoát** (thoát sẽ xuất CSV + Excel). Phím tắt `SPACE / A / Q` vẫn hoạt động.
+
+### 5.6. Thử nghiệm thêm khuôn mặt thành viên vào bộ dữ liệu
+
+Kết quả đăng ký + đánh giá khuôn mặt thành viên ME01 (thêm vào DB 30 người LFW) nằm ở
+[`docs/me01/KET_QUA_THU_NGHIEM_ME01.md`](docs/me01/KET_QUA_THU_NGHIEM_ME01.md) kèm CSV số liệu.
+Tóm tắt: 48/48 lượt đúng ở 6/7 điều kiện hợp lý (sim TB 0,77–0,91), 0/60 ảnh LFW nhận nhầm sang ME01
+(cosine impostor ≤ 0,16). Quy trình lặp lại cho người khác bằng `scripts/evaluate_new_member.py`.
+Ảnh/embedding khuôn mặt không nằm trong repo (chỉ ở máy local, đã bị `.gitignore`).
+
 ### 5.4. Chụp ảnh nhóm (3 thành viên) sau này
 
 ```powershell
@@ -187,8 +211,8 @@ Sau khi có ảnh, có thể dùng `register_faces.py` + `attendance_images.py` 
 ## 7. Kiểm thử
 
 ```powershell
-# Toàn bộ kiểm thử (test_core: 16 test lõi + test_realtime: 30 test tracking/cache/vote/camera giả)
-.\.venv\Scripts\python.exe -X utf8 -m unittest tests.test_core tests.test_realtime -v
+# Toàn bộ kiểm thử (test_core 16 + test_realtime 30 + test_evaluate_new_member 14 + test_overlay_and_checkin 12 = 72 test)
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 ## 8. Đạo đức & dữ liệu cá nhân

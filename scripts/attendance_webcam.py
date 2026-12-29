@@ -10,7 +10,7 @@ Ví dụ:
   .venv\\Scripts\\python.exe -X utf8 he_thong_cham_cong\\scripts\\attendance_webcam.py ^
       --session-name demo_webcam --time 07:05 --auto
   (bỏ --time để dùng giờ thực; --max-seconds 10 để tự thoát sau 10 giây, tiện chạy thử;
-   thêm --stats để in thống kê tốc độ khi thoát)
+   thêm --stats để in thống kê tốc độ khi thoát; thêm --gui để dùng giao diện nút bấm Tkinter)
 """
 from __future__ import annotations
 
@@ -26,11 +26,13 @@ import cv2
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.attendance import (AttendanceSession, AttendanceSystem, FrameRecognition)  # noqa: E402
+from src.attendance import AttendanceSession, AttendanceSystem, FrameRecognition  # noqa: E402
 from src.config import load_config  # noqa: E402
 from src.database import FaceDatabase  # noqa: E402
 from src.face_engine import FaceEngine  # noqa: E402
-from src.realtime import LatestFrameCamera, RealtimeAttendance  # noqa: E402
+from src.overlay import draw_overlay  # noqa: E402
+from src.realtime import (LatestFrameCamera, build_realtime, build_realtime_params,  # noqa: E402
+                          perform_checkin)
 
 WINDOW_TITLE = "Cham cong khuon mat - SCRFD + ArcFace"
 
@@ -47,45 +49,11 @@ def open_camera(index: int) -> Optional[cv2.VideoCapture]:
     return None
 
 
-def draw_overlay(frame, fr: FrameRecognition, session: AttendanceSession, threshold: float,
-                 message: str, auto: bool, fixed_time: Optional[str],
-                 fps: Optional[float] = None):
-    img = frame.copy()
-    for fm in fr.faces:
-        x1, y1, x2, y2 = [int(v) for v in fm.face.bbox]
-        ok = fm.match.accepted
-        color = (0, 200, 0) if ok else (0, 0, 255)
-        cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-        label = (f"{fm.match.name} {fm.match.similarity:.2f}" if ok
-                 else f"Nguoi la {fm.match.similarity:.2f}")
-        ty = max(20, y1 - 8)
-        cv2.putText(img, label, (max(0, x1), ty), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
-    h, w = img.shape[:2]
-    c = session.counts()
-    info = (f"Phien: {session.session_name} | nguong={threshold:.2f} | "
-            f"Co mat {c['CÓ MẶT']} - Tre {c['ĐI TRỄ']} - Vang {c['VẮNG']} | "
-            f"Auto: {'ON' if auto else 'OFF'}")
-    cv2.putText(img, info, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
-    if fps is not None and fps > 0:
-        txt = f"{fps:.1f} FPS | {fr.latency_ms:.0f} ms"
-        (tw, _), _ = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
-        cv2.putText(img, txt, (max(0, w - tw - 8), 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
-                    (0, 255, 0), 1, cv2.LINE_AA)
-    if fr.quality_flags:
-        q = "Canh bao chat luong: " + ", ".join(fr.quality_flags)
-        cv2.putText(img, q, (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 165, 255), 2)
-    guide = "[SPACE] diem danh  [A] auto  [Q] thoat" + (f"  (gio co dinh {fixed_time})" if fixed_time else "")
-    cv2.putText(img, guide, (8, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
-    if message:
-        cv2.putText(img, message, (8, h - 36), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
-    return img
-
-
-def main() -> None:
-    ap = argparse.ArgumentParser(description="Chấm công bằng webcam")
+def add_common_args(ap: argparse.ArgumentParser, default_session: str) -> None:
+    """Các tham số dùng chung cho cả chế độ cửa sổ và GUI."""
     ap.add_argument("--db", type=str, default=None)
     ap.add_argument("--config", type=str, default=None)
-    ap.add_argument("--session-name", type=str, default="phien_webcam")
+    ap.add_argument("--session-name", type=str, default=default_session)
     ap.add_argument("--camera", type=int, default=0)
     ap.add_argument("--date", type=str, default=datetime.now().strftime("%Y-%m-%d"))
     ap.add_argument("--time", type=str, default=None, help="Giờ cố định HH:MM (chế độ demo)")
@@ -96,31 +64,23 @@ def main() -> None:
     ap.add_argument("--flip", action="store_true", help="Lật ngang ảnh camera (như gương)")
     ap.add_argument("--ignore-quality", action="store_true", help="Bỏ qua cảnh báo chất lượng")
     ap.add_argument("--max-seconds", type=float, default=0.0, help="Tự thoát sau N giây (0 = không giới hạn)")
-    ap.add_argument("--no-window", action="store_true")
-    # Cờ cho luồng realtime tối ưu
     ap.add_argument("--det-size", type=int, default=None, help="Kích thước SCRFD realtime (mặc định theo config: 320)")
     ap.add_argument("--det-interval", type=int, default=None, help="Cứ N khung chạy phát hiện 1 lần (mặc định 2)")
-    ap.add_argument("--rec-interval", type=int, default=None, help="Mỗi track chỉ trích embedding lại sau N khung (mặc định 4)")
+    ap.add_argument("--rec-interval", type=int, default=None, help="Mỗi track chỉ trích embedding lại sau N khung (mặc định 6)")
     ap.add_argument("--vote-frames", type=int, default=None, help="Số khung bình chọn khi chốt điểm danh (mặc định 3)")
-    ap.add_argument("--threads", type=int, default=None, help="Số luồng CPU cho ONNX Runtime (mặc định theo config: 4)")
+    ap.add_argument("--threads", type=int, default=None, help="Số luồng CPU cho ONNX Runtime (mặc định theo config: 6)")
     ap.add_argument("--no-vote", action="store_true", help="Tắt bình chọn đa khung (chỉ dùng kết quả mới nhất)")
     ap.add_argument("--stats", action="store_true", help="In thống kê tốc độ khi kết thúc")
-    args = ap.parse_args()
 
+
+def build_pipeline(args):
+    """Nạp cấu hình, DB, model và trả (realtime, session, system, cfg, rt_kwargs)."""
     cfg = load_config(args.config)
     tcfg = cfg["thresholds"]
     rt_cfg = cfg.get("realtime", {}) or {}
     det_size = int(args.det_size if args.det_size is not None else rt_cfg.get("det_size", 320))
     det_size_far = max(det_size, int(rt_cfg.get("det_size_far", 640)))
-    det_interval = int(args.det_interval if args.det_interval is not None
-                       else rt_cfg.get("det_interval", 2))
-    rec_interval = int(args.rec_interval if args.rec_interval is not None
-                       else rt_cfg.get("rec_interval", 4))
-    vote_frames = 1 if args.no_vote else int(
-        args.vote_frames if args.vote_frames is not None
-        else rt_cfg.get("vote_frames", cfg["attendance"].get("vote_frames", 3)))
-    onnx_threads = int(args.threads if args.threads is not None
-                       else rt_cfg.get("onnx_threads", 4))
+    onnx_threads = int(args.threads if args.threads is not None else rt_cfg.get("onnx_threads", 6))
     cv_threads = int(rt_cfg.get("cv_threads", 2))
     cv2.setNumThreads(max(1, cv_threads))
 
@@ -143,21 +103,40 @@ def main() -> None:
         min_det_score=tcfg["min_det_score"], min_face_px=tcfg["min_face_px"],
         blur_threshold=tcfg["blur_laplacian"], dark_threshold=tcfg.get("dark_brightness", 0.0),
         auto_brighten=True, enhance_gamma=tcfg.get("enhance_gamma", 2.2))
-    realtime = RealtimeAttendance(
-        system, det_size=det_size, det_size_far=det_size_far,
-        far_face_px=float(rt_cfg.get("far_face_px", 100)),
-        det_interval=det_interval, rec_interval=rec_interval,
-        track_iou=float(rt_cfg.get("track_iou", 0.35)),
-        max_miss=int(rt_cfg.get("max_miss", 6)),
-        vote_frames=vote_frames, smooth_bbox=float(rt_cfg.get("smooth_bbox", 0.5)),
-        max_embeds_per_frame=int(rt_cfg.get("max_embeds_per_frame", 1)),
-        use_gates=True)
+    rt_kwargs = build_realtime_params(
+        rt_cfg, det_size=det_size, det_size_far=det_size_far,
+        det_interval=args.det_interval, rec_interval=args.rec_interval,
+        vote_frames=1 if args.no_vote else args.vote_frames)
+    realtime = build_realtime(system, rt_cfg, **rt_kwargs)
 
     a = cfg["attendance"]
     cooldown = 0 if args.time else int(a["cooldown_seconds"])
     session = AttendanceSession(session_date=args.date, employees=db.info(),
                                 work_start=a["work_start"], late_after=a["late_after"],
                                 cooldown_seconds=cooldown, session_name=args.session_name)
+    return realtime, session, system, cfg, rt_kwargs
+
+
+def when_of(args) -> datetime:
+    if args.time:
+        hh, mm = [int(x) for x in args.time.split(":")[:2]]
+        return datetime.strptime(args.date, "%Y-%m-%d").replace(hour=hh, minute=mm)
+    return datetime.now()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Chấm công bằng webcam")
+    add_common_args(ap, "phien_webcam")
+    ap.add_argument("--no-window", action="store_true")
+    ap.add_argument("--gui", action="store_true", help="Mở giao diện nút bấm (Tkinter) thay cho cửa sổ phím tắt")
+    args = ap.parse_args()
+
+    if args.gui:
+        from scripts.attendance_gui import run_gui  # import muộn: tkinter chỉ cần khi dùng GUI
+        run_gui(args)
+        return
+
+    realtime, session, system, cfg, _ = build_pipeline(args)
 
     cap = open_camera(args.camera)
     if cap is None:
@@ -180,24 +159,6 @@ def main() -> None:
     last_seq = -1
     fps_ema = 0.0
     t_prev: Optional[float] = None
-
-    def when_of_now() -> datetime:
-        if args.time:
-            hh, mm = [int(x) for x in args.time.split(":")[:2]]
-            return datetime.strptime(args.date, "%Y-%m-%d").replace(hour=hh, minute=mm)
-        return datetime.now()
-
-    def try_record(fr: FrameRecognition, when: datetime) -> str:
-        if fr.quality_flags and not args.ignore_quality:
-            return "Khong dat chat luong: " + ", ".join(fr.quality_flags) + " -> chup lai"
-        if fr.best is not None and fr.best.accepted and fr.best.person_id:
-            ev = session.record(fr.best, when, source="webcam")
-            if ev is None:
-                return "Bo qua (cooldown)"
-            return f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
-        sim = fr.best.similarity if fr.best is not None else 0.0
-        session.record_unknown(sim, when, source="webcam")
-        return f"Nguoi la ({sim:.2f}) - da ghi log"
 
     try:
         while True:
@@ -236,12 +197,11 @@ def main() -> None:
                 last_auto = now
 
             if confirm_manual or confirm_auto:
-                when = when_of_now()
+                when = when_of(args)
                 if confirm_manual:
-                    # Chốt thủ công (SPACE/S): buộc detect + trích embedding mới cho mọi track
-                    # rồi bình chọn trên khung hiện tại.
-                    fr = realtime.process(frame, force_embed=True)
-                    new_msg = try_record(fr, when)
+                    # Chốt thủ công (SPACE/S): buộc detect + trích embedding mới rồi bình chọn
+                    new_msg = perform_checkin(realtime, session, frame, when,
+                                              ignore_quality=args.ignore_quality)
                     print(new_msg, flush=True)
                 else:
                     # Auto: dùng ngay kết quả bình chọn đã có (không ép embed lại -> không khựng)
