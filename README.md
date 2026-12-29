@@ -1,110 +1,95 @@
-# Hệ thống chấm công tự động nhận diện khuôn mặt bằng học sâu (SCRFD + ArcFace)
+# Chấm công khuôn mặt bằng học sâu — SCRFD + ArcFace
 
-Mã nguồn phục vụ đồ án nhóm học phần **Kỹ năng viết báo cáo** — Khoa Kỹ thuật và Công nghệ, Đại học Huế.
-Hệ thống gồm: đăng ký khuôn mặt, chấm công từ ảnh/webcam, ghi log CSV/Excel, và bộ thí nghiệm đánh giá
-ảnh hưởng của điều kiện chụp cùng các giải pháp cải thiện.
+Hệ thống **điểm danh tự động bằng nhận diện khuôn mặt** phục vụ đồ án môn **Kỹ năng viết báo cáo**
+(Khoa Kỹ thuật và Công nghệ, Đại học Huế). Máy phát hiện khuôn mặt từ webcam/ảnh, tự nhận ra người
+đã đăng ký, ghi lại giờ vào — trạng thái **CÓ MẶT / ĐI TRỄ / VẮNG / NGƯỜI LẠ** — và xuất báo cáo
+CSV + Excel. Kèm theo bộ thí nghiệm đánh giá ảnh hưởng của 5 điều kiện chụp (đủ sáng, thiếu sáng,
+nghiêng đầu, đứng xa, ảnh mờ) trên tập LFW và các giải pháp cải thiện.
 
-## 1. Công nghệ
+> **Tóm tắt cho người mới:** mô hình SCRFD + ArcFace là **pretrained** (không cần huấn luyện);
+> mỗi người chỉ cần **đăng ký 3–5 ảnh** → hệ thống lưu thành một template embedding 512 chiều và
+> so khớp bằng cosine similarity. Chi tiết ở mục *Cơ chế hoạt động*.
 
-| Thành phần | Công cụ |
+---
+
+## ✨ Tính năng
+
+| Tính năng | Mô tả |
 |---|---|
-| Phát hiện khuôn mặt | **SCRFD-10G** (trong gói InsightFace `buffalo_l`) |
-| Trích đặc trưng / nhận diện | **ArcFace w600k_r50** (embedding 512 chiều, cosine similarity) |
-| Thư viện suy luận | `insightface` 2.2 + `onnxruntime` 1.23 (CPU) |
-| Xử lý ảnh, đọc webcam | OpenCV (`opencv-python`) |
-| Lưu báo cáo, thống kê | pandas + openpyxl (CSV/Excel) |
-| Biểu đồ báo cáo | matplotlib |
-| Dữ liệu thí nghiệm | **LFW-funneled** (Huang et al., 2008) — ảnh màu 250×250 |
+| 📷 Webcam thời gian thực | Nhận diện mượt 15–30 FPS nhờ IoU tracking + chỉ trích embedding khi cần (xem mục Hiệu năng) |
+| 🖱️ Giao diện nút bấm | Cửa sổ Tkinter thân thiện: nút **Điểm danh / Tự động BẬT-TẮT / Mở báo cáo / Thoát**, bảng điểm danh trực tiếp, nhật ký phiên |
+| ⌨️ Chế độ phím tắt | Cửa sổ OpenCV gọn: `SPACE` điểm danh, `A` tự động, `Q` thoát |
+| 🖼️ Chấm công từ ảnh | Quét cả thư mục ảnh như từng lượt quẹt thẻ, xuất CSV + Excel (3 sheet) |
+| 🗂️ Đăng ký khuôn mặt | `register_faces.py` — thêm/sửa/xóa người, xem danh sách |
+| 🧪 Thí nghiệm LFW | Tái lập đầy đủ: enroll → chọn ngưỡng → test 5 điều kiện → 5 giải pháp → vẽ hình |
+| 👤 Đánh giá thành viên mới | `evaluate_new_member.py` — tự đánh giá khuôn mặt bất kỳ + so với 30 người LFW → CSV + báo cáo |
 
-Python: **3.10** (đã chạy thử; `insightface` chưa chắc có bản cài sẵn cho Python 3.14).
+## 🚀 Bắt đầu nhanh (2 phút)
 
-## 2. Cấu trúc thư mục
+```powershell
+# 1. Lấy mã nguồn
+git clone https://github.com/HH1112HH/face-attendance-system.git
+cd face-attendance-system
+
+# 2. Tạo môi trường + cài thư viện (khuyến nghị Python 3.10)
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 3. Đăng ký khuôn mặt của bạn (3–5 ảnh đủ sáng, chính diện)
+.\.venv\Scripts\python.exe -X utf8 scripts\register_faces.py --id NV001 --name "Nguyen Van A" --images anh\NV001\enroll
+
+# 4. Chạy giao diện nút bấm (hoặc attendance_webcam.py nếu thích phím tắt)
+.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name sang --time 07:05 --auto
+```
+
+- Lần chạy đầu, InsightFace **tự tải model** `buffalo_l.zip` (~282 MB) vào `models/` — chỉ một lần.
+- Các thư mục `data/`, `models/`, `outputs/` tự sinh khi chạy và **không nằm trong repo**.
+- Windows: luôn chạy kèm `-X utf8` (hoặc đặt `PYTHONUTF8=1`) để tiếng Việt hiển thị đúng.
+
+## 🔍 Công nghệ và cơ chế hoạt động
+
+| Thành phần | Công cụ | Vai trò |
+|---|---|---|
+| Phát hiện khuôn mặt | **SCRFD-10G** (gói InsightFace `buffalo_l`) | Tìm vị trí + 5 điểm mốc từng khuôn mặt |
+| Nhận diện | **ArcFace w600k_r50** | Biến khuôn mặt thành vector 512 chiều |
+| So khớp | Cosine similarity, ngưỡng **0.40** | ≥ ngưỡng → nhận ra người đã đăng ký; < ngưỡng → NGƯỜI LẠ |
+| Đăng ký | Trung bình 3–5 embedding chuẩn hóa L2 | Mỗi người = 1 template; thêm/xóa tức thì, không huấn luyện lại |
+| Thư viện suy luận | `insightface` + `onnxruntime` (CPU) | Chạy hoàn toàn trên CPU |
+| Xử lý ảnh/video | OpenCV, scikit-image | Đọc webcam, tiền xử lý, vẽ overlay |
+| Báo cáo | pandas + openpyxl | Xuất CSV / Excel 3 sheet (ChamCong, SuKien, ThongTin) |
+| Dữ liệu thí nghiệm | **LFW-funneled** (Huang et al., 2008) | Ảnh công khai 250×250 để đánh giá định lượng |
+
+## 📁 Cấu trúc thư mục
 
 ```
 face-attendance-system/
-├── configs/default.yaml          # ngưỡng cosine, chất lượng, giờ làm việc...
+├── configs/default.yaml          # ngưỡng cosine, chất lượng, giờ làm việc, tham số realtime…
 ├── src/
-│   ├── conditions.py             # 5 điều kiện chụp mô phỏng + CLAHE/gamma/auto-brighten + sharpness
-│   ├── face_engine.py            # bọc InsightFace: SCRFD + ArcFace (analyze; tách detect/embed/warmup cho realtime)
-│   ├── database.py               # FaceDatabase: template trung bình 512-d, so khớp cosine
-│   ├── attendance.py             # nghiệp vụ chấm công, bình chọn đa khung, xuất CSV/Excel
-│   ├── realtime.py               # luồng webcam tối ưu: camera thread, IoU tracking, cache embedding, vote
-│   ├── overlay.py                # vẽ overlay lên khung camera (dùng chung cho cửa sổ + GUI)
-│   └── metrics.py                # Wilson CI, Wilson/ROC-AUC, confusion...
+│   ├── conditions.py             # 5 điều kiện chụp giả lập + CLAHE/gamma/tăng sáng + đo nét
+│   ├── face_engine.py            # bọc SCRFD + ArcFace (analyze; tách detect/embed/warmup cho realtime)
+│   ├── database.py               # FaceDatabase: lưu template, so khớp cosine
+│   ├── attendance.py             # phiên chấm công, bình chọn đa khung, xuất CSV/Excel
+│   ├── realtime.py               # camera thread + IoU tracking + cache embedding + vote (chống lag)
+│   ├── overlay.py                # vẽ khung/tên/trạng thái lên video (dùng chung 2 giao diện)
+│   └── metrics.py                # Wilson CI, ROC-AUC, confusion matrix…
 ├── scripts/
-│   ├── download_lfw.py           # tải + giải nén LFW-funneled (243 MB)
-│   ├── prepare_lfw.py            # tạo split.json: 30 người đăng ký + 10 người lạ; 5/3/8 ảnh mỗi người
-│   ├── run_lfw_experiment.py     # thí nghiệm chính: enroll → chọn ngưỡng (val) → test 5 điều kiện
-│   ├── run_solutions_experiment.py  # 5 giải pháp + pipeline tổng hợp
-│   ├── make_figures.py           # vẽ toàn bộ hình cho báo cáo (ra bao_cao/figures/)
-│   ├── register_faces.py         # đăng ký người dùng mới từ ảnh
-│   ├── attendance_images.py      # chấm công từ danh sách ảnh (xuất CSV + Excel)
-│   ├── attendance_webcam.py      # chấm công realtime qua webcam (luồng tối ưu, có FPS overlay, --stats, --gui)
-│   ├── attendance_gui.py         # giao diện nút bấm (Tkinter): Điểm danh / Tự động / Mở báo cáo / Thoát
-│   ├── evaluate_new_member.py    # đánh giá khuôn mặt thành viên mới trên DB LFW (CSV + Markdown)
-│   └── capture_dataset.py        # công cụ chụp ảnh cho thành viên theo điều kiện (có --consent)
-├── docs/me01/                    # kết quả thử nghiệm thêm khuôn mặt ME01 (báo cáo + CSV, không có ảnh)
-├── tests/                        # 72 kiểm thử đơn vị: test_core (16), test_realtime (30), test_evaluate_new_member (14), test_overlay_and_checkin (12)
-├── data/                         # (tự sinh, không nằm trong repo) lfw/, nhom_photos/
-├── models/                       # (tự tải lần đầu, không nằm trong repo) buffalo_l
-└── outputs/                      # (tự sinh, không nằm trong repo)
-    ├── db/                       # face_db.npz (đăng ký thật), lfw_db.npz (thí nghiệm)
-    ├── results/                  # CSV/JSON kết quả thí nghiệm
-    ├── figures/                  # (hình gốc do make_figures sinh ra nằm ở bao_cao/figures/)
-    ├── attendance/               # báo cáo chấm công từng phiên
-    └── logs/                     # log chạy thí nghiệm
+│   ├── register_faces.py         # đăng ký / liệt kê / xóa khuôn mặt
+│   ├── attendance_gui.py         # 🖱️ giao diện nút bấm (Tkinter)
+│   ├── attendance_webcam.py      # ⌨️ chấm công webcam (phím tắt, kèm cờ --gui)
+│   ├── attendance_images.py      # chấm công hàng loạt từ thư mục ảnh
+│   ├── capture_dataset.py        # chụp ảnh thành viên theo điều kiện (có --consent)
+│   ├── evaluate_new_member.py    # đánh giá khuôn mặt thành viên mới trên DB LFW
+│   ├── download_lfw.py / prepare_lfw.py      # tải LFW + tạo danh sách chia dữ liệu
+│   └── run_lfw_experiment.py / run_solutions_experiment.py / make_figures.py
+├── docs/me01/                    # kết quả thử nghiệm thêm khuôn mặt thành viên (báo cáo + CSV)
+├── tests/                        # 72 kiểm thử đơn vị (4 file, chạy < 2 giây)
+├── requirements.txt
+└── README.md
 ```
 
-## 3. Cài đặt (một lần)
+## 📖 Hướng dẫn sử dụng
 
-Từ thư mục gốc repo (khuyến nghị Python 3.10):
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-Lần chạy đầu tiên, InsightFace tự tải gói `buffalo_l.zip` (~282 MB) về `models/models/buffalo_l/` (thư mục `models/` không nằm trong repo, được tạo khi chạy lần đầu).
-Lưu ý Windows: luôn chạy kèm `-X utf8` (hoặc đặt `PYTHONUTF8=1`) để in tiếng Việt không lỗi trên console.
-
-## 4. Tái lập thí nghiệm LFW
-
-```powershell
-# B1. Tải LFW + tạo split (bỏ qua nếu đã có data/lfw/)
-.\.venv\Scripts\python.exe -X utf8 scripts\download_lfw.py
-.\.venv\Scripts\python.exe -X utf8 scripts\prepare_lfw.py
-
-# B2. Thí nghiệm chính (~20 phút trên CPU, 1600 lượt test + 600 lượt validation)
-.\.venv\Scripts\python.exe -X utf8 scripts\run_lfw_experiment.py --stage all
-
-# B3. Đánh giá 5 giải pháp + pipeline tổng hợp (~7 phút)
-.\.venv\Scripts\python.exe -X utf8 scripts\run_solutions_experiment.py
-
-# B4. Vẽ hình cho báo cáo
-.\.venv\Scripts\python.exe -X utf8 scripts\make_figures.py
-
-# Chạy thử nhanh (3 người đăng ký + 2 người lạ, 2 điều kiện, có hậu tố smoke):
-.\.venv\Scripts\python.exe -X utf8 scripts\run_lfw_experiment.py --stage all --max-enrolled 3 --max-unenrolled 2 --conditions chuan mo --tag smoke
-```
-
-Kết quả chính nằm ở `outputs/results/`:
-
-| Tệp | Nội dung |
-|---|---|
-| `lfw_enroll.csv` | 150 ảnh đăng ký (30 người × 5 ảnh), tỷ lệ phát hiện, thời gian |
-| `lfw_val_attempts.csv`, `lfw_val_summary.csv` | 600 lượt validation (5 điều kiện) |
-| `lfw_threshold_sweep.csv`, `lfw_selected_threshold.json` | Quét ngưỡng cosine + ngưỡng chọn τ* (hiện tại 0,40) |
-| `lfw_test_attempts.csv` | 1600 lượt test (5 điều kiện × 320 lượt): similarity, det_score, face_px, sharpness, brightness, latency, outcome |
-| `lfw_test_summary.csv` | Bảng chỉ số theo điều kiện: detection rate, TPR/FRR, FAR, accuracy, AUC, Wilson CI, latency |
-| `solutions_blur_filter.csv`, `solutions_distance_filter.csv` | Lọc ảnh mờ / lọc khoảng cách xa |
-| `solutions_vote.csv` | Bình chọn 3 khung hình so với 1 khung |
-| `solutions_adaptive_threshold.csv`, `solutions_adaptive_val.csv` | Ngưỡng thích ứng theo `det_score` (chọn tham số trên validation) |
-| `solutions_lowlight_val.csv`, `solutions_lowlight.csv`, `lfw_test_attempts_thieu_sang_enhanced.csv` | Tăng cường ảnh thiếu sáng |
-| `solutions_pipeline.csv`, `solutions_params.json` | Pipeline tổng hợp + toàn bộ tham số đề xuất |
-
-## 5. Dùng hệ thống chấm công
-
-### 5.1. Đăng ký khuôn mặt
+### 1) Đăng ký khuôn mặt
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 scripts\register_faces.py ^
@@ -112,111 +97,100 @@ Kết quả chính nằm ở `outputs/results/`:
 .\.venv\Scripts\python.exe -X utf8 scripts\register_faces.py --list
 ```
 
-Mỗi người nên 3–5 ảnh đủ sáng, chính diện. DB lưu tại `outputs/db/face_db.npz` (có thể đổi bằng `--db`).
+Mỗi người nên có **3–5 ảnh đủ sáng, chính diện** để template ổn định. DB lưu tại
+`outputs/db/face_db.npz` (có thể trỏ DB khác bằng `--db`).
 
-### 5.2. Chấm công từ ảnh
+### 2) Chấm công từ ảnh (hàng loạt)
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 scripts\attendance_images.py ^
-    --images anh\buoi_sang --session-name buoi_sang --date 2026-12-27 --time 07:05
+    --images anh\buoi_sang --session-name buoi_sang --date 2026-12-29 --time 07:05
 ```
 
-Xuất ra `outputs/attendance/<session>/`: `cham_cong_<session>.csv/.xlsx` (sheet `ChamCong`, `SuKien`, `ThongTin`),
-`su_kien_<session>.csv`. Trạng thái: **CÓ MẶT** (≤ giờ trễ), **ĐI TRỄ** (sau `late_after`), **VẮNG** (không có lượt nào),
-**NGƯỜI LẠ** (similarity < ngưỡng, ghi vào sổ sự kiện), **ĐÃ ĐIỂM DANH** (trùng trong phiên).
-
-### 5.3. Chấm công webcam
+### 3) Chấm công webcam — chế độ phím tắt
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 scripts\attendance_webcam.py ^
-    --session-name demo_webcam --time 07:05 --auto
+.\.venv\Scripts\python.exe -X utf8 scripts\attendance_webcam.py --session-name demo --time 07:05 --auto
 ```
 
-Phím: `SPACE` = điểm danh, `A` = bật/tắt tự động, `Q` = thoát và xuất báo cáo.
-`--time HH:MM` dùng giờ cố định cho demo; `--max-seconds 10` tự thoát sau 10 giây; `--ignore-quality` bỏ qua cảnh báo mờ/tối/xa.
+`SPACE` = điểm danh · `A` = bật/tắt tự động · `Q` = thoát (xuất CSV + Excel). Trên màn hình hiển thị
+FPS thực tế và thời gian xử lý; `--stats` in thống kê khi thoát.
 
-**Luồng xử lý realtime** (`src/realtime.py`, không đổi kết quả thí nghiệm LFW):
-
-1. **Camera thread** (`LatestFrameCamera`) đọc webcam liên tục và chỉ giữ khung **mới nhất** — vòng lặp nhận diện không bao giờ xử lý khung cũ nên không bị trễ tích lũy/khựng.
-2. **Phát hiện theo nhịp**: SCRFD chỉ chạy mỗi `det_interval` khung (mặc định 2) ở `det_size` 320; giữa các khung, khuôn mặt được **theo dõi bằng IoU tracking** (gán vào track cũ, làm mượt bbox để vẽ). Khi khuôn mặt nhỏ < `far_face_px` hoặc track vừa bị mất dấu, hệ thống tự thử lại ở `det_size_far` 640.
-3. **Cache embedding**: ArcFace chỉ chạy khi track mới, sau `rec_interval` khung (mặc định 6), hoặc khi bấm `SPACE` để chốt; mỗi khung tối đa `max_embeds_per_frame` track được trích embedding (mặc định 1) để không dồn phép tính nặng vào cùng khung.
-4. **Bình chọn đa khung**: kết quả chốt điểm danh (`SPACE` / auto) là kết quả bình chọn trên `vote_frames` khung gần nhất (mặc định 3 → cần ≥ 2 phiếu), dùng `vote_matches()`; track bị mất dấu sẽ xóa và bắt đầu lại lịch sử.
-5. Overlay hiển thị thêm **FPS và số ms xử lý** ở góc trên phải.
-
-Cờ CLI bổ sung: `--det-size`, `--det-interval`, `--rec-interval`, `--vote-frames`, `--threads` (số luồng ONNX Runtime), `--no-vote` (tắt bình chọn), `--stats` (in thống kê tốc độ khi thoát).
-
-Ví dụ đo tốc độ trên máy CPU 8 nhân / 12 luồng (Core i5-12450HX, 1–2 khuôn mặt):
+### 4) Chấm công webcam — giao diện nút bấm 🖱️
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 scripts\attendance_webcam.py ^
-    --session-name demo_webcam --time 07:05 --auto --max-seconds 15 --stats
-# [stats] frames=312 | detect=157 lần (TB 21.8 ms) | embed=52 lần (TB 129.7 ms) | xử lý TB 34.2 ms/khung (~29.3 FPS)
+.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name sang --time 07:05 --auto
+# hoặc: attendance_webcam.py <...> --gui
 ```
 
-Nếu máy vẫn chậm, giảm tải theo thứ tự: `--det-size 256`, `--det-interval 3`, `--rec-interval 8`, hoặc tăng `onnx_threads` trong config.
+| Nút | Công dụng |
+|---|---|
+| **📷 Điểm danh** | Chốt điểm danh bằng khung hình hiện tại (embedding mới + bình chọn 3 khung) |
+| **🔄 Tự động BẬT/TẮT** | Ghi nhận tự động mỗi `--auto-interval` giây, không cần bấm |
+| **📂 Mở thư mục báo cáo** | Mở thẳng thư mục chứa CSV/Excel của phiên |
+| **⏹ Thoát (Q)** | Dừng và xuất báo cáo |
 
-### 5.5. Giao diện nút bấm (Tkinter)
+Cửa sổ gồm video nhận diện, **bảng điểm danh trực tiếp** (Mã, Họ tên, Trạng thái, Giờ vào, Similarity)
+và nhật ký phiên; phím tắt `SPACE / A / Q` vẫn dùng được.
 
-Chạy bằng cờ `--gui` của `attendance_webcam.py` hoặc chạy trực tiếp `attendance_gui.py` (tham số giống nhau):
+### 5) Đánh giá khuôn mặt thành viên mới
+
+Xem báo cáo đầy đủ tại [`docs/me01/KET_QUA_THU_NGHIEM_ME01.md`](docs/me01/KET_QUA_THU_NGHIEM_ME01.md).
+Tóm tắt: khi thêm khuôn mặt thành viên ME01 vào DB 30 người LFW — **48/48 lượt đúng ở các điều kiện thực tế
+(similarity TB 0.77–0.91), 0/60 ảnh LFW nhận nhầm sang ME01** (cosine impostor ≤ 0.16). Lặp lại cho người khác:
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name phien_gui --time 07:05 --auto
+.\.venv\Scripts\python.exe -X utf8 scripts\evaluate_new_member.py --person-id ME02 ^
+    --name "Ten Thanh Vien" --db outputs\db\lfw_plus_me_db.npz ^
+    --photos data\nhom_photos\ME02\test\chuan --out outputs\results\eval_ME02
 ```
 
-Cửa sổ gồm: video nhận diện bên trái; bên phải là **thông tin phiên, nút bấm, bảng điểm danh trực tiếp
-(Mã/Họ tên/Trạng thái/Giờ vào/Similarity) và nhật ký phiên**. Nút bấm: **📷 Điểm danh**, **🔄 Tự động BẬT/TẮT**,
-**📂 Mở thư mục báo cáo**, **⏹ Thoát** (thoát sẽ xuất CSV + Excel). Phím tắt `SPACE / A / Q` vẫn hoạt động.
+## ⚡ Hiệu năng realtime (đã tối ưu để không lag)
 
-### 5.6. Thử nghiệm thêm khuôn mặt thành viên vào bộ dữ liệu
-
-Kết quả đăng ký + đánh giá khuôn mặt thành viên ME01 (thêm vào DB 30 người LFW) nằm ở
-[`docs/me01/KET_QUA_THU_NGHIEM_ME01.md`](docs/me01/KET_QUA_THU_NGHIEM_ME01.md) kèm CSV số liệu.
-Tóm tắt: 48/48 lượt đúng ở 6/7 điều kiện hợp lý (sim TB 0,77–0,91), 0/60 ảnh LFW nhận nhầm sang ME01
-(cosine impostor ≤ 0,16). Quy trình lặp lại cho người khác bằng `scripts/evaluate_new_member.py`.
-Ảnh/embedding khuôn mặt không nằm trong repo (chỉ ở máy local, đã bị `.gitignore`).
-
-### 5.4. Chụp ảnh nhóm (3 thành viên) sau này
-
-```powershell
-# Mỗi người: 5 ảnh đăng ký
-.\.venv\Scripts\python.exe -X utf8 scripts\capture_dataset.py ^
-    --person-id E01 --name "Ho Van Thien Hoang" --mode enroll --count 5 --consent
-# Mỗi người × 8 ảnh/điều kiện test
-.\.venv\Scripts\python.exe -X utf8 scripts\capture_dataset.py ^
-    --person-id E01 --mode test --condition thieu_sang --count 8 --consent
-```
-
-Ảnh lưu vào `data/nhom_photos/<person_id>/enroll|test/<condition>/` kèm `info.json`.
-Sau khi có ảnh, có thể dùng `register_faces.py` + `attendance_images.py` để chạy lại toàn bộ pipeline thực tế.
-
-## 6. Cấu hình (`configs/default.yaml`)
-
-| Khóa | Ý nghĩa | Giá trị hiện tại |
+| Giai đoạn | Thời gian xử lý | Ghi chú |
 |---|---|---|
-| `model.name`, `model.det_size` | gói InsightFace, kích thước đầu vào SCRFD | `buffalo_l`, `640` |
-| `thresholds.cosine` | ngưỡng cosine chấp nhận | `0.40` (chọn trên validation LFW) |
-| `thresholds.min_det_score` | bỏ qua khuôn mặt có det_score thấp | `0.50` |
-| `thresholds.blur_laplacian` | ngưỡng lọc ảnh mờ (phương sai Laplacian vùng trung tâm, ảnh 250×250) | `14.5` (chọn trên validation LFW) |
-| `thresholds.min_face_px` | chiều cao khuôn mặt tối thiểu (pixel) | `50.8` |
-| `thresholds.dark_brightness` | độ sáng trung bình để kích hoạt tăng cường sáng | `38.8` |
-| `thresholds.enhance_gamma` | gamma làm sáng khi thiếu sáng | `2.2` |
-| `attendance.work_start`, `late_after`, `cooldown_seconds` | nghiệp vụ chấm công | `07:00`, `07:15`, `30` |
-| `realtime.det_size`, `det_size_far`, `far_face_px` | SCRFD cho webcam; tự nâng lên `det_size_far` khi mặt nhỏ hơn `far_face_px` | `320`, `640`, `100` |
-| `realtime.det_interval`, `rec_interval` | số khung giữa 2 lần phát hiện / giữa 2 lần trích embedding mỗi track | `2`, `6` |
-| `realtime.max_embeds_per_frame` | tối đa số track được trích embedding trong 1 khung (giãn tải) | `1` |
-| `realtime.track_iou`, `max_miss`, `smooth_bbox` | ngưỡng IoU nối track, số lần mất dấu tối đa, hệ số làm mượt bbox | `0.35`, `6`, `0.5` |
-| `realtime.vote_frames` | số khung bình chọn khi chốt điểm danh (cần ≥ ⌈K/2⌉ phiếu) | `3` |
-| `realtime.onnx_threads`, `cv_threads` | số luồng CPU cho ONNX Runtime / OpenCV | `6`, `2` |
+| Trước tối ưu (detect 640 + ArcFace mọi khung) | ~380–720 ms/khung (~1.4–2.6 FPS) | Hình khựng, trễ frame cũ |
+| Sau tối ưu — 1 khuôn mặt (benchmark) | **~31 ms/khung (~32 FPS)** | trung vị 22 ms, p95 ~137 ms |
+| Webcam thật 15 s (đo thực tế) | 70.4 ms/khung (~14 FPS), hiển thị ~31 FPS | Có tải hệ thống khác chạy cùng |
 
-## 7. Kiểm thử
+Cách đạt được: camera đọc ở **thread riêng chỉ giữ frame mới nhất** (không xử lý frame cũ) +
+**IoU tracking** (SCRFD 320 chỉ chạy cách 2 khung, tự nâng 640 khi mặt nhỏ) +
+**cache embedding** (ArcFace chỉ chạy khi track mới / sau 6 khung / lúc chốt) +
+**giãn embedding ≤ 1 track/khung** + **bình chọn 3 khung** khi điểm danh.
+
+Nếu máy vẫn chậm, giảm tải: `--det-size 256 --det-interval 3 --rec-interval 8` (đỏi trong
+`configs/default.yaml` → mục `realtime`).
+
+## 🧪 Tái lập thí nghiệm LFW
 
 ```powershell
-# Toàn bộ kiểm thử (test_core 16 + test_realtime 30 + test_evaluate_new_member 14 + test_overlay_and_checkin 12 = 72 test)
+.\.venv\Scripts\python.exe -X utf8 scripts\download_lfw.py
+.\.venv\Scripts\python.exe -X utf8 scripts\prepare_lfw.py
+.\.venv\Scripts\python.exe -X utf8 scripts\run_lfw_experiment.py --stage all      # ~20 phút
+.\.venv\Scripts\python.exe -X utf8 scripts\run_solutions_experiment.py           # ~7 phút
+.\.venv\Scripts\python.exe -X utf8 scripts\make_figures.py
+# Chạy thử nhanh trước:
+.\.venv\Scripts\python.exe -X utf8 scripts\run_lfw_experiment.py --stage all ^
+    --max-enrolled 3 --max-unenrolled 2 --conditions chuan mo --tag smoke
+```
+
+Kết quả chính nằm ở `outputs/results/`: ngưỡng cosine τ* = **0.40** chọn trên validation;
+accuracy 0.934–0.994 và AUC 0.972–0.996 tùy điều kiện; pipeline tổng hợp giúp chụp lại khi chất lượng kém.
+(Khi clone về máy khác: chạy `download_lfw.py` trước, dữ liệu LFW không nằm trong repo.)
+
+## ✅ Kiểm thử
+
+```powershell
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-## 8. Đạo đức & dữ liệu cá nhân
+**72 test** (< 2 giây, không cần camera/model): nghiệp vụ chấm công & DB (16) ·
+tracking/cache/vote/camera thread (30) · script đánh giá thành viên (14) · overlay & chốt điểm danh (12).
 
-- Ảnh khuôn mặt là dữ liệu sinh trắc học; chỉ thu ảnh của người đã đồng ý (`--consent`) và ẩn danh khi nộp.
-- Bộ LFW là dữ liệu công khai dùng cho nghiên cứu (ảnh người nổi tiếng); không dùng để suy diễn thông tin cá nhân ngoài mục đích học thuật.
-- Kết quả chỉ mang tính thí nghiệm trên mô phỏng và tập công khai, **không tuyên bố triển khai thực tế** khi chưa kiểm chứng thêm (chống giả mạo, đồng ý người dùng, lưu trữ bảo mật...).
+## 🔐 Đạo đức & dữ liệu cá nhân
+
+- Ảnh khuôn mặt là **dữ liệu sinh trắc học**: chỉ chụp người đã đồng ý (cờ `--consent`), ẩn danh (ME01, ME02…)
+  khi nộp bài. Ảnh, embedding và kết quả các phiên thử **không nằm trong repo** (đã bị `.gitignore`).
+- LFW là tập ảnh công khai dùng cho nghiên cứu; chỉ dùng cho mục đích học thuật.
+- Kết quả mang tính thí nghiệm trên mô phỏng và tập công khai — **chưa khuyến nghị triển khai thực tế**
+  khi chưa kiểm chứng thêm (chống giả mạo, bảo mật lưu trữ, quy trình đồng thuận…).
