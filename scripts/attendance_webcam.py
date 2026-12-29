@@ -6,9 +6,14 @@ Luồng xử lý tối ưu (xem src/realtime.py):
   - ArcFace chỉ chạy khi có track mới / sau `rec_interval` khung / lúc chốt điểm danh.
   - Kết quả chốt được bình chọn qua `vote_frames` khung gần nhất (mặc định 3).
 
+Quy tắc chấm công (theo configs/default.yaml):
+  - Lần đầu trong ngày = Giờ vào: ≤ 09:15 CÓ MẶT, muộn hơn ĐI TRỄ.
+  - Các lần bấm sau = Giờ về: trước 16:55 VỀ SỚM (nhắc nộp giấy xin ra cổng), từ 16:55 VỀ ĐÚNG GIỜ.
+  - Chế độ tự động luôn BẬT trong khung 07:00–09:00, tự TẮT ngoài khung (chỉ chấm thủ công).
+
 Ví dụ:
   .venv\\Scripts\\python.exe -X utf8 he_thong_cham_cong\\scripts\\attendance_webcam.py ^
-      --session-name demo_webcam --time 07:05 --auto
+      --session-name demo_webcam --time 08:30
   (bỏ --time để dùng giờ thực; --max-seconds 10 để tự thoát sau 10 giây, tiện chạy thử;
    thêm --stats để in thống kê tốc độ khi thoát; thêm --gui để dùng giao diện nút bấm Tkinter)
 """
@@ -26,7 +31,8 @@ import cv2
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.attendance import AttendanceSession, AttendanceSystem, FrameRecognition  # noqa: E402
+from src.attendance import (AttendanceSession, AttendanceSystem, AutoSchedule,  # noqa: E402
+                            DEFAULT_EARLY_LEAVE_NOTE, FrameRecognition)
 from src.config import load_config  # noqa: E402
 from src.database import FaceDatabase  # noqa: E402
 from src.face_engine import FaceEngine  # noqa: E402
@@ -58,7 +64,8 @@ def add_common_args(ap: argparse.ArgumentParser, default_session: str) -> None:
     ap.add_argument("--date", type=str, default=datetime.now().strftime("%Y-%m-%d"))
     ap.add_argument("--time", type=str, default=None, help="Giờ cố định HH:MM (chế độ demo)")
     ap.add_argument("--threshold", type=float, default=None)
-    ap.add_argument("--auto", action="store_true", help="Bật chế độ tự động điểm danh")
+    ap.add_argument("--auto", action="store_true",
+                    help="Bật thủ công chế độ tự động ngay từ đầu (mặc định auto tự theo khung giờ 07:00–09:00)")
     ap.add_argument("--auto-interval", type=float, default=1.5)
     ap.add_argument("--out", type=str, default=None)
     ap.add_argument("--flip", action="store_true", help="Lật ngang ảnh camera (như gương)")
@@ -113,7 +120,10 @@ def build_pipeline(args):
     cooldown = 0 if args.time else int(a["cooldown_seconds"])
     session = AttendanceSession(session_date=args.date, employees=db.info(),
                                 work_start=a["work_start"], late_after=a["late_after"],
-                                cooldown_seconds=cooldown, session_name=args.session_name)
+                                cooldown_seconds=cooldown, session_name=args.session_name,
+                                leave_at=a.get("leave_at", "17:00"),
+                                leave_grace=a.get("leave_grace", "16:55"),
+                                early_leave_note=a.get("early_leave_note", DEFAULT_EARLY_LEAVE_NOTE))
     return realtime, session, system, cfg, rt_kwargs
 
 
@@ -150,7 +160,15 @@ def main() -> None:
         cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(WINDOW_TITLE, 960, 720)
 
-    auto = bool(args.auto)
+    a_cfg = cfg["attendance"]
+    # Auto theo khung giờ (mặc định 07:00–09:00 tự bật); --auto = bật thủ công ngay từ đầu
+    sched = AutoSchedule(str(a_cfg.get("auto_window_start", "07:00")),
+                         str(a_cfg.get("auto_window_end", "09:00")),
+                         manual=True if args.auto else None)
+    auto = sched.current(when_of(args))
+    _w0 = when_of(args)
+    print(f"Tự động ban đầu: {'BẬT' if auto else 'TẮT'} "
+          f"(khung {sched.window_start}–{sched.window_end}, giờ {_w0.strftime('%H:%M')})", flush=True)
     t_start = time.time()
     last_auto = 0.0
     message = ""
@@ -176,6 +194,15 @@ def main() -> None:
             t_prev = now
             if args.flip:
                 frame = cv2.flip(frame, 1)
+            when = when_of(args)
+            # Auto tự bật trong khung 07:00–09:00, tự tắt ngoài khung (trừ khi bật thủ công)
+            new_auto = sched.current(when)
+            if new_auto != auto:
+                auto = new_auto
+                message = f"Auto {'ON' if auto else 'OFF'}"
+                message_until = now + 2.0
+                print(f"Tự động {'BẬT' if auto else 'TẮT'} theo khung "
+                      f"{sched.window_start}–{sched.window_end}", flush=True)
 
             fr = realtime.process(frame)
             if show:
@@ -188,27 +215,27 @@ def main() -> None:
 
             confirm_manual = key in (ord("s"), ord(" "), 13)
             if key == ord("a"):
-                auto = not auto
+                auto = sched.toggle(when)
                 message = f"Auto {'ON' if auto else 'OFF'}"
                 message_until = now + 2.0
+                print(f"Tự động (thủ công): {'BẬT' if auto else 'TẮT'}", flush=True)
 
             confirm_auto = auto and (now - last_auto) >= args.auto_interval
             if confirm_auto:
                 last_auto = now
 
             if confirm_manual or confirm_auto:
-                when = when_of(args)
                 if confirm_manual:
                     # Chốt thủ công (SPACE/S): buộc detect + trích embedding mới rồi bình chọn
                     new_msg = perform_checkin(realtime, session, frame, when,
                                               ignore_quality=args.ignore_quality)
                     print(new_msg, flush=True)
                 else:
-                    # Auto: dùng ngay kết quả bình chọn đã có (không ép embed lại -> không khựng)
+                    # Auto: chỉ ghi lượt VÀO cho người chưa điểm danh (không ép embed lại -> không khựng)
                     new_msg = ""
                     if fr.quality_ok and fr.best is not None and fr.best.accepted:
-                        ev = session.record(fr.best, when, source="webcam_auto")
-                        if ev is not None and ev.status != "ĐÃ ĐIỂM DANH":
+                        ev = session.record_auto(fr.best, when, source="webcam_auto")
+                        if ev is not None:
                             new_msg = f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
                             print(new_msg, flush=True)
                 if new_msg:

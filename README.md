@@ -9,6 +9,10 @@ nghiêng đầu, đứng xa, ảnh mờ) trên tập LFW và các giải pháp c
 > **Tóm tắt cho người mới:** mô hình SCRFD + ArcFace là **pretrained** (không cần huấn luyện);
 > mỗi người chỉ cần **đăng ký 3–5 ảnh** → hệ thống lưu thành một template embedding 512 chiều và
 > so khớp bằng cosine similarity. Chi tiết ở mục *Cơ chế hoạt động*.
+>
+> **Quy tắc chấm công:** đi làm **09:00** (khoan trễ tới **09:15**, muộn hơn = **ĐI TRỄ**), tan làm **17:00**
+> (bấm về trước **16:55** = **VỀ SỚM** kèm nhắc *nộp giấy xin ra cổng*; từ 16:55 = **VỀ ĐÚNG GIỜ**).
+> Chế độ **tự động chỉ bật trong khung 07:00–09:00**, ngoài khung tự tắt và chỉ chấm thủ công (nút bấm / SPACE).
 
 ---
 
@@ -17,7 +21,9 @@ nghiêng đầu, đứng xa, ảnh mờ) trên tập LFW và các giải pháp c
 | Tính năng | Mô tả |
 |---|---|
 | 📷 Webcam thời gian thực | Nhận diện mượt 15–30 FPS nhờ IoU tracking + chỉ trích embedding khi cần (xem mục Hiệu năng) |
-| 🖱️ Giao diện nút bấm | Cửa sổ Tkinter thân thiện: nút **Điểm danh / Tự động BẬT-TẮT / Mở báo cáo / Thoát**, bảng điểm danh trực tiếp, nhật ký phiên |
+| ⏰ Vào / ra, đi trễ, về sớm | Lần đầu = **Giờ vào** (CÓ MẶT / ĐI TRỄ); các lần sau = **Giờ về** (VỀ SỚM + nhắc nộp giấy ra cổng / VỀ ĐÚNG GIỜ); lấy lần về cuối làm tổng hợp |
+| 🤖 Tự động theo khung giờ | Tự bật 07:00–09:00, tự tắt ngoài khung, chỉ ghi lượt vào 1 lần/người; vẫn bật/tắt tay được |
+| 🖱️ Giao diện nút bấm | Cửa sổ Tkinter thân thiện: nút **Điểm danh / Tự động BẬT-TẮT / Mở báo cáo / Thoát**, bảng điểm danh (Giờ vào, Giờ về, Tình trạng về…), nhật ký phiên |
 | ⌨️ Chế độ phím tắt | Cửa sổ OpenCV gọn: `SPACE` điểm danh, `A` tự động, `Q` thoát |
 | 🖼️ Chấm công từ ảnh | Quét cả thư mục ảnh như từng lượt quẹt thẻ, xuất CSV + Excel (3 sheet) |
 | 🗂️ Đăng ký khuôn mặt | `register_faces.py` — thêm/sửa/xóa người, xem danh sách |
@@ -38,8 +44,8 @@ python -m venv .venv
 # 3. Đăng ký khuôn mặt của bạn (3–5 ảnh đủ sáng, chính diện)
 .\.venv\Scripts\python.exe -X utf8 scripts\register_faces.py --id NV001 --name "Nguyen Van A" --images anh\NV001\enroll
 
-# 4. Chạy giao diện nút bấm (hoặc attendance_webcam.py nếu thích phím tắt)
-.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name sang --time 07:05 --auto
+# 4. Chạy giao diện nút bấm (auto tự bật vì đang trong khung 07:00–09:00)
+.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name sang --time 08:30
 ```
 
 - Lần chạy đầu, InsightFace **tự tải model** `buffalo_l.zip` (~282 MB) vào `models/` — chỉ một lần.
@@ -63,7 +69,7 @@ python -m venv .venv
 
 ```
 face-attendance-system/
-├── configs/default.yaml          # ngưỡng cosine, chất lượng, giờ làm việc, tham số realtime…
+├── configs/default.yaml          # ngưỡng cosine, chất lượng, giờ làm 09:00–17:00, khung auto 07:00–09:00, tham số realtime…
 ├── src/
 │   ├── conditions.py             # 5 điều kiện chụp giả lập + CLAHE/gamma/tăng sáng + đo nét
 │   ├── face_engine.py            # bọc SCRFD + ArcFace (analyze; tách detect/embed/warmup cho realtime)
@@ -104,36 +110,70 @@ Mỗi người nên có **3–5 ảnh đủ sáng, chính diện** để templat
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 scripts\attendance_images.py ^
-    --images anh\buoi_sang --session-name buoi_sang --date 2026-12-29 --time 07:05
+    --images anh\buoi_sang --session-name buoi_sang --date 2026-12-29 --time 08:30
 ```
+
+Ảnh hàng loạt được tính là **lượt VÀO** đầu tiên trong ngày: mỗi người tối đa 1 lượt (ảnh trùng của cùng
+một người được bỏ qua), người lạ được ghi log.
 
 ### 3) Chấm công webcam — chế độ phím tắt
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 scripts\attendance_webcam.py --session-name demo --time 07:05 --auto
+.\.venv\Scripts\python.exe -X utf8 scripts\attendance_webcam.py --session-name demo --time 08:30
 ```
 
-`SPACE` = điểm danh · `A` = bật/tắt tự động · `Q` = thoát (xuất CSV + Excel). Trên màn hình hiển thị
-FPS thực tế và thời gian xử lý; `--stats` in thống kê khi thoát.
+`SPACE` = điểm danh (lần đầu = vào, các lần sau = về) · `A` = bật/tắt thủ công chế độ tự động · `Q` = thoát.
+Trên màn hình hiển thị đếm *Có mặt / Trễ / Vắng / Về sớm*, FPS và thời gian xử lý. `--auto` ép bật tự động
+ngay từ đầu; `--stats` in thống kê khi thoát.
 
 ### 4) Chấm công webcam — giao diện nút bấm 🖱️
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name sang --time 07:05 --auto
+.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name sang --time 08:30
 # hoặc: attendance_webcam.py <...> --gui
 ```
 
 | Nút | Công dụng |
 |---|---|
-| **📷 Điểm danh** | Chốt điểm danh bằng khung hình hiện tại (embedding mới + bình chọn 3 khung) |
-| **🔄 Tự động BẬT/TẮT** | Ghi nhận tự động mỗi `--auto-interval` giây, không cần bấm |
+| **📷 Điểm danh** | Chốt bằng khung hình hiện tại: lần đầu = **vào**, các lần bấm sau = **về** (kèm nhắc nộp giấy nếu về sớm) |
+| **🔄 Tự động BẬT/TẮT** | Theo khung giờ 07:00–09:00 (tự bật/tắt); bấm để bật/tắt thủ công bất cứ lúc nào |
 | **📂 Mở thư mục báo cáo** | Mở thẳng thư mục chứa CSV/Excel của phiên |
 | **⏹ Thoát (Q)** | Dừng và xuất báo cáo |
 
-Cửa sổ gồm video nhận diện, **bảng điểm danh trực tiếp** (Mã, Họ tên, Trạng thái, Giờ vào, Similarity)
-và nhật ký phiên; phím tắt `SPACE / A / Q` vẫn dùng được.
+Cửa sổ gồm video nhận diện, **bảng điểm danh trực tiếp** (Mã, Họ tên, Giờ vào, Trạng thái, Giờ về,
+Tình trạng về, Sim) và nhật ký phiên; phím tắt `SPACE / A / Q` vẫn dùng được.
 
-### 5) Đánh giá khuôn mặt thành viên mới
+### 5) Quy tắc chấm công: vào / ra, đi trễ, về sớm, khung tự động
+
+| Tình huống | Kết quả |
+|---|---|
+| Lần chấm đầu tiên trong ngày, **≤ 09:15** | **Giờ vào** · `CÓ MẶT` |
+| Lần chấm đầu tiên **sau 09:15** | **Giờ vào** · `ĐI TRỄ` |
+| Bấm lại (ngoài 30 giây cooldown) — **trước 16:55** | **Giờ về** · `VỀ SỚM` + hiện nhắc *“Về sớm — nộp giấy xin ra cổng để về”* trên màn hình, nhật ký và cột **Ghi chú** của Excel |
+| Bấm lại — **từ 16:55 trở đi** | **Giờ về** · `VỀ ĐÚNG GIỜ` |
+| Ra giữa buổi rồi về cuối ngày | Mọi lượt đều ghi trong nhật ký (`kind = OUT`); bảng tổng lấy **lượt về cuối cùng** → không bị phạt oan |
+| Bấm trong vòng 30 giây kể từ lượt trước | Bỏ qua (`Bo qua (cooldown)`) |
+| Không có lượt nào | `VẮNG` |
+| Giờ **07:00–09:00** | Tự động **BẬT** (chỉ ghi lượt vào 1 lần/người, không tạo lượt ra ảo) |
+| Ngoài 07:00–09:00 | Tự động **TẮT** — chỉ chấm thủ công (nút / SPACE); vẫn bật tay được nếu cần |
+
+Bảng tổng hợp (`cham_cong_<phiên>.csv/.xlsx`) có các cột: `Mã, Họ và tên, Giờ vào, Trạng thái, Giờ về,
+Tình trạng về, Ghi chú, Similarity`; file sự kiện `su_kien_<phiên>.csv` có thêm `kind` (`IN`/`OUT`/`UNKNOWN`).
+Cấu hình trong `configs/default.yaml` → mục `attendance`:
+
+| Khóa | Ý nghĩa | Giá trị |
+|---|---|---|
+| `work_start`, `late_after` | giờ vào làm, mốc tính đi trễ | `09:00`, `09:15` |
+| `leave_at`, `leave_grace` | giờ tan làm, mốc tính về đúng giờ | `17:00`, `16:55` |
+| `early_leave_note` | lời nhắc khi về sớm | “Về sớm — nộp giấy xin ra cổng để về” |
+| `auto_window_start`, `auto_window_end` | khung giờ tự động bật | `07:00`, `09:00` |
+| `cooldown_seconds`, `vote_frames` | chống ghi trùng, số khung bình chọn | `30`, `3` |
+
+> **Lưu ý:** mỗi lần chạy là một **phiên trong ngày** (giữ trạng thái vào/ra trong bộ nhớ) — để nối
+> lượt vào sáng với lượt về chiều, mở ứng dụng từ lúc điểm danh đến lúc tan làm. Đóng/mở lại giữa ngày
+> sẽ bắt đầu phiên mới (lần bấm đầu tiên được tính là Giờ vào).
+
+### 6) Đánh giá khuôn mặt thành viên mới
 
 Xem báo cáo đầy đủ tại [`docs/me01/KET_QUA_THU_NGHIEM_ME01.md`](docs/me01/KET_QUA_THU_NGHIEM_ME01.md).
 Tóm tắt: khi thêm khuôn mặt thành viên ME01 vào DB 30 người LFW — **48/48 lượt đúng ở các điều kiện thực tế
@@ -184,8 +224,8 @@ accuracy 0.934–0.994 và AUC 0.972–0.996 tùy điều kiện; pipeline tổn
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-**72 test** (< 2 giây, không cần camera/model): nghiệp vụ chấm công & DB (16) ·
-tracking/cache/vote/camera thread (30) · script đánh giá thành viên (14) · overlay & chốt điểm danh (12).
+**85 test** (~2 giây, không cần camera/model): nghiệp vụ chấm công, vào/ra, về sớm, khung auto & DB (25) ·
+tracking/cache/vote/camera thread (30) · script đánh giá thành viên (14) · overlay & chốt điểm danh (16).
 
 ## 🔐 Đạo đức & dữ liệu cá nhân
 

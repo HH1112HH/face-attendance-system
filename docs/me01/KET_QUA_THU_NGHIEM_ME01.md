@@ -19,6 +19,10 @@
 > Ảnh khuôn mặt và các file DB `*_me*` chỉ nằm ở máy local (bị `.gitignore`), **không đưa lên GitHub**;
 > repo chỉ chứa báo cáo số liệu + script đánh giá.
 
+> **Ghi chú lịch sử:** báo cáo này ghi lại đợt đánh giá trước khi hệ thống bổ sung quy tắc vào/ra
+> 09:00–17:00 (ĐI TRỄ / VỀ SỚM kèm nhắc nộp giấy ra cổng / VỀ ĐÚNG GIỜ; tự động bật 07:00–09:00).
+> Số liệu nhận diện khuôn mặt không thay đổi — quy tắc chấm công mới xem README của repo.
+
 **Quy ước trình bày** (để mọi người đọc số liệu không nhầm):
 
 - Dấu thập phân viết bằng **dấu chấm** (`0.909`, `142.3 px`) cho đồng bộ 100% với các file CSV đi kèm.

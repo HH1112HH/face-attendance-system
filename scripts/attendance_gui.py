@@ -1,7 +1,12 @@
 """Giao diện chấm công có nút bấm (Tkinter) — thân thiện, tiếng Việt, không cần ghi nhớ phím.
 
+Quy tắc chấm công (theo configs/default.yaml):
+  - Lần đầu trong ngày = Giờ vào: ≤ 09:15 CÓ MẶT, muộn hơn ĐI TRỄ.
+  - Các lần bấm sau = Giờ về: trước 16:55 VỀ SỚM (nhắc nộp giấy xin ra cổng), từ 16:55 VỀ ĐÚNG GIỜ.
+  - Tự động BẬT trong khung 07:00–09:00, TẮT ngoài khung (chỉ chấm thủ công bằng nút/SPACE).
+
 Chạy trực tiếp:
-  .venv\\Scripts\\python.exe -X utf8 scripts\\attendance_gui.py --session-name phien_gui --time 07:05
+  .venv\\Scripts\\python.exe -X utf8 scripts\\attendance_gui.py --session-name phien_gui
 hoặc dùng cờ --gui của attendance_webcam.py (tham số giống nhau, xem `add_common_args`).
 
 Nút bấm:
@@ -33,6 +38,7 @@ from PIL import Image, ImageTk  # noqa: E402
 
 from scripts.attendance_webcam import (add_common_args, build_pipeline,  # noqa: E402
                                        open_camera, when_of)
+from src.attendance import AutoSchedule  # noqa: E402
 from src.overlay import draw_overlay  # noqa: E402
 from src.realtime import LatestFrameCamera, perform_checkin  # noqa: E402
 
@@ -50,7 +56,8 @@ ORANGE_ON = "#ef6c00"
 ORANGE_OFF = "#cfd6df"
 BLUE = "#1565c0"
 
-STATUS_COLORS = {"CÓ MẶT": GREEN, "ĐI TRỄ": "#e67e22", "VẮNG": "#95a5a6"}
+STATUS_COLORS = {"CÓ MẶT": GREEN, "ĐI TRỄ": "#e67e22", "VẮNG": "#95a5a6",
+                 "VỀ SỚM": RED, "VỀ ĐÚNG GIỜ": GREEN}
 
 
 class AttendanceApp:
@@ -69,7 +76,12 @@ class AttendanceApp:
         self.last_seq = -1
         self.frame = np.zeros((480, 640, 3), dtype=np.uint8)
         self.fr: Optional[object] = None
-        self.auto = bool(args.auto)
+        a_cfg = self.cfg["attendance"]
+        # Auto theo khung giờ (mặc định 07:00–09:00 tự bật); --auto = bật thủ công từ đầu
+        self.sched = AutoSchedule(str(a_cfg.get("auto_window_start", "07:00")),
+                                  str(a_cfg.get("auto_window_end", "09:00")),
+                                  manual=True if args.auto else None)
+        self.auto = self.sched.current(when_of(args))
         self.last_auto = 0.0
         self.t_start = time.time()
         self.fps_ema = 0.0
@@ -88,7 +100,7 @@ class AttendanceApp:
     def _build_ui(self) -> None:
         self.root = tk.Tk()
         self.root.title("Chấm công khuôn mặt — SCRFD + ArcFace (GUI)")
-        self.root.geometry("1220x800")
+        self.root.geometry("1340x800")
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_quit)
         for key in ("a", "A", "q", "Q"):
@@ -102,7 +114,7 @@ class AttendanceApp:
         self.video_lbl.pack(expand=True)
 
         # --- bảng điều khiển (phải) ---
-        right = tk.Frame(self.root, bg=BG, width=470, padx=16, pady=14)
+        right = tk.Frame(self.root, bg=BG, width=560, padx=16, pady=14)
         right.pack(side="right", fill="y")
         right.pack_propagate(False)
 
@@ -146,7 +158,7 @@ class AttendanceApp:
                                    font=("Segoe UI", 10, "bold"), padx=10, pady=6)
         self.lbl_counts.pack(fill="x", pady=(0, 6))
         self.lbl_message = tk.Label(right, bg="#fff6e5", fg="#b26a00", anchor="w",
-                                    wraplength=430, justify="left",
+                                    wraplength=510, justify="left",
                                     font=("Segoe UI", 10, "bold"), padx=10, pady=6)
         self.lbl_message.pack(fill="x", pady=(0, 10))
         self._refresh_status()
@@ -155,12 +167,14 @@ class AttendanceApp:
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
         table = tk.Frame(right, bg=BG)
         table.pack(fill="both", expand=True, pady=(2, 6))
-        cols = ("ma", "ten", "tt", "gio", "sim")
+        cols = ("ma", "ten", "vao", "tt", "ve", "tve", "sim")
         self.tree = ttk.Treeview(table, columns=cols, show="headings", height=8)
-        for cid, text, wid, anchor in (("ma", "Mã", 70, "w"), ("ten", "Họ và tên", 150, "w"),
-                                       ("tt", "Trạng thái", 90, "center"),
-                                       ("gio", "Giờ vào", 70, "center"),
-                                       ("sim", "Similarity", 70, "e")):
+        for cid, text, wid, anchor in (("ma", "Mã", 52, "w"), ("ten", "Họ và tên", 120, "w"),
+                                       ("vao", "Giờ vào", 58, "center"),
+                                       ("tt", "Trạng thái", 80, "center"),
+                                       ("ve", "Giờ về", 58, "center"),
+                                       ("tve", "Tình trạng về", 88, "center"),
+                                       ("sim", "Sim", 48, "e")):
             self.tree.heading(cid, text=text)
             self.tree.column(cid, width=wid, anchor=anchor, stretch=False)
         vsb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
@@ -180,7 +194,12 @@ class AttendanceApp:
         self.log.pack(fill="both")
         self._log(f"Đã khởi động phiên '{self.session.session_name}' — DB: {len(self.session.employees)} người; "
                   f"ngưỡng {self.threshold:.2f}", print_too=True)
-        self._log("Mẹo: bấm 📷 Điểm danh hoặc SPACE để chốt; Tự động BẬT để hệ thống tự ghi nhận.")
+        self._log(f"Quy tắc: vào ≤ {self.session.late_after.strftime('%H:%M')} = CÓ MẶT, muộn hơn = ĐI TRỄ; "
+                  f"bấm về trước {self.session.leave_grace.strftime('%H:%M')} = VỀ SỚM (nhắc nộp giấy ra cổng).")
+        self._log(f"Auto tự bật trong khung {self.sched.window_start}–{self.sched.window_end}, "
+                  f"ngoài khung chỉ chấm thủ công (nút 📷 / SPACE).")
+        self._log(f"Tự động ban đầu: {'BẬT' if self.auto else 'TẮT'} "
+                  f"(giờ {when_of(self.args).strftime('%H:%M')}).")
 
     # ------------------------------------------------------- cập nhật ------
     def _set_auto_button_state(self) -> None:
@@ -193,20 +212,25 @@ class AttendanceApp:
 
     def _update_session_label(self) -> None:
         when = "giờ cố định " + self.args.time if self.args.time else "giờ thực"
+        s = self.session
         self.lbl_session.configure(
-            text=f"• Phiên: {self.session.session_name}\n"
-                 f"• Ngày: {self.session.session_date} — {when}\n"
-                 f"• Số người đã đăng ký: {len(self.session.employees)}")
+            text=f"• Phiên: {s.session_name}  |  Ngày: {s.session_date} — {when}\n"
+                 f"• Làm việc: {s.work_start.strftime('%H:%M')}–{s.leave_at.strftime('%H:%M')} "
+                 f"(trễ sau {s.late_after.strftime('%H:%M')}, về đúng giờ từ {s.leave_grace.strftime('%H:%M')})\n"
+                 f"• Tự động: {self.sched.window_start}–{self.sched.window_end}  |  "
+                 f"Đã đăng ký: {len(s.employees)} người")
 
     def _refresh_table(self) -> None:
         rows = self.session.summary()
         for item in self.tree.get_children():
             self.tree.delete(item)
         for r in rows:
-            status = r["Trạng thái"]
-            self.tree.insert("", "end", values=(r["Mã"], r["Họ và tên"], status,
-                                                 r["Giờ vào"] or "—", r["Similarity"]),
-                             tags=(status,))
+            early = r["Tình trạng về"] == "VỀ SỚM"
+            tag = "VỀ SỚM" if early else r["Trạng thái"]
+            self.tree.insert("", "end", values=(r["Mã"], r["Họ và tên"], r["Giờ vào"] or "—",
+                                                 r["Trạng thái"], r["Giờ về"] or "—",
+                                                 r["Tình trạng về"] or "—", r["Similarity"]),
+                             tags=(tag,))
 
     def _refresh_status(self) -> None:
         c = self.session.counts()
@@ -215,8 +239,8 @@ class AttendanceApp:
         self.lbl_stats.configure(text=f"FPS: {fps_txt}   |   xử lý: {lat:.0f} ms/khung   |   "
                                       f"khung: {self._frames}   |   ngưỡng: {self.threshold:.2f}")
         self.lbl_counts.configure(
-            text=f"✅ Có mặt: {c['CÓ MẶT']}    ⏰ Đi trễ: {c['ĐI TRỄ']}    "
-                 f"👻 Người lạ (đã ghi log): {self.session.unknown_count()}")
+            text=f"✅ Có mặt: {c['CÓ MẶT']}   ⏰ Đi trễ: {c['ĐI TRỄ']}   "
+                 f"🏃 Về sớm: {c['VỀ SỚM']}   👻 Người lạ: {self.session.unknown_count()}")
 
     def _announce(self, text: str, seconds: float = 3.0) -> None:
         self.message = text
@@ -263,15 +287,25 @@ class AttendanceApp:
             if self.args.flip:
                 frame = cv2.flip(frame, 1)
             self.frame = frame
+            when = when_of(self.args)
+            # Auto tự bật trong khung 07:00–09:00, tự tắt ngoài khung (trừ khi bật thủ công)
+            new_auto = self.sched.current(when)
+            if new_auto != self.auto:
+                self.auto = new_auto
+                self._set_auto_button_state()
+                text = (f"Tự động {'BẬT' if self.auto else 'TẮT'} theo khung "
+                        f"{self.sched.window_start}–{self.sched.window_end}")
+                self._log(text, print_too=True)
+                self._announce(text, 2.5)
             self.fr = self.realtime.process(frame)
 
-            # tự động điểm danh (kết quả vote sẵn có, không ép embed lại)
+            # tự động điểm danh: chỉ ghi lượt VÀO cho người chưa điểm danh (không ép embed lại)
             if self.auto and (now - self.last_auto) >= self.args.auto_interval:
                 self.last_auto = now
                 if (self.fr.quality_ok and self.fr.best is not None
                         and self.fr.best.accepted and self.fr.best.person_id):
-                    ev = self.session.record(self.fr.best, when_of(self.args), source="webcam_auto")
-                    if ev is not None and ev.status != "ĐÃ ĐIỂM DANH":
+                    ev = self.session.record_auto(self.fr.best, when, source="webcam_auto")
+                    if ev is not None:
                         text = f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
                         self._log(f"Tự động: {text}", print_too=True)
                         self._announce(text)
@@ -301,9 +335,9 @@ class AttendanceApp:
         self._refresh_status()
 
     def _on_toggle_auto(self) -> None:
-        self.auto = not self.auto
+        self.auto = self.sched.toggle(when_of(self.args))
         self._set_auto_button_state()
-        self._log(f"Tự động: {'BẬT' if self.auto else 'TẮT'}", print_too=True)
+        self._log(f"Tự động (thủ công): {'BẬT' if self.auto else 'TẮT'}", print_too=True)
         self._announce(f"Tự động: {'BẬT' if self.auto else 'TẮT'}")
 
     def _on_open_folder(self) -> None:

@@ -1,6 +1,7 @@
 """Kiểm thử đơn vị cho các thành phần lõi (chạy: python -m unittest tests.test_core)."""
 from __future__ import annotations
 
+import csv
 import sys
 import tempfile
 import unittest
@@ -14,7 +15,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from src import conditions as C  # noqa: E402
-from src.attendance import AttendanceSession, vote_matches  # noqa: E402
+from src.attendance import (AttendanceSession, AutoSchedule, auto_window_active,  # noqa: E402
+                            vote_matches)
+from src.config import load_config  # noqa: E402
 from src.database import FaceDatabase, MatchResult  # noqa: E402
 from src.face_engine import l2_normalize  # noqa: E402
 from src.metrics import confusion_from_outcomes, summarize, wilson_ci  # noqa: E402
@@ -86,39 +89,178 @@ class TestAttendanceSession(unittest.TestCase):
                           {"person_id": "E3", "name": "Chi"}]
 
     def test_statuses(self):
-        s = AttendanceSession("2026-12-27", self.employees, "07:00", "07:15", cooldown_seconds=0)
-        s.record(_mr("E1"), datetime(2026, 12, 27, 7, 5))
-        s.record(_mr("E2"), datetime(2026, 12, 27, 7, 20))
+        s = AttendanceSession("2026-12-27", self.employees, "09:00", "09:15", cooldown_seconds=0)
+        s.record(_mr("E1"), datetime(2026, 12, 27, 9, 5))
+        s.record(_mr("E2"), datetime(2026, 12, 27, 9, 20))
         self.assertEqual(s.first_checkin["E1"].status, "CÓ MẶT")
         self.assertEqual(s.first_checkin["E2"].status, "ĐI TRỄ")
         rows = {r["Mã"]: r for r in s.summary()}
         self.assertEqual(rows["E3"]["Trạng thái"], "VẮNG")
-        self.assertEqual(s.counts(), {"CÓ MẶT": 1, "ĐI TRỄ": 1, "VẮNG": 1})
+        self.assertEqual(s.counts(), {"CÓ MẶT": 1, "ĐI TRỄ": 1, "VẮNG": 1, "VỀ SỚM": 0})
 
-    def test_unknown_and_duplicate(self):
+    def test_late_grace_boundaries(self):
+        s = AttendanceSession("2026-12-27", self.employees, cooldown_seconds=0)  # mặc định 09:00–09:15
+        s.record(_mr("E1"), datetime(2026, 12, 27, 9, 0, 0))
+        s.record(_mr("E2"), datetime(2026, 12, 27, 9, 15, 0))    # đúng mốc khoan -> vẫn CÓ MẶT
+        s.record(_mr("E3"), datetime(2026, 12, 27, 9, 15, 1))    # quá 1 giây -> ĐI TRỄ
+        st = {r["Mã"]: r["Trạng thái"] for r in s.summary()}
+        self.assertEqual(st, {"E1": "CÓ MẶT", "E2": "CÓ MẶT", "E3": "ĐI TRỄ"})
+        self.assertEqual(s.counts(), {"CÓ MẶT": 2, "ĐI TRỄ": 1, "VẮNG": 0, "VỀ SỚM": 0})
+
+    def test_early_leave_reminder(self):
         s = AttendanceSession("2026-12-27", self.employees, cooldown_seconds=0)
-        s.record(None, datetime(2026, 12, 27, 7, 1))
-        s.record_unknown(0.22, datetime(2026, 12, 27, 7, 2))
-        s.record(_mr("E1", 0.9), datetime(2026, 12, 27, 7, 3))
-        ev2 = s.record(_mr("E1", 0.91), datetime(2026, 12, 27, 7, 4))
-        self.assertEqual(ev2.status, "ĐÃ ĐIỂM DANH")
-        self.assertEqual(s.unknown_count(), 2)
-        self.assertEqual(s.first_checkin["E1"].status, "CÓ MẶT")
+        ev_in = s.record(_mr("E1", 0.9), datetime(2026, 12, 27, 8, 0))
+        ev_out = s.record(_mr("E1", 0.91), datetime(2026, 12, 27, 16, 54))
+        self.assertEqual((ev_in.kind, ev_in.status), ("IN", "CÓ MẶT"))
+        self.assertEqual((ev_out.kind, ev_out.status), ("OUT", "VỀ SỚM"))
+        self.assertIn("nộp giấy xin ra cổng", ev_out.note)
+        self.assertEqual(ev_out.note, s.early_leave_note)
+        rows = {r["Mã"]: r for r in s.summary()}
+        self.assertEqual(rows["E1"]["Giờ vào"], "08:00:00")
+        self.assertEqual(rows["E1"]["Giờ về"], "16:54:00")
+        self.assertEqual(rows["E1"]["Tình trạng về"], "VỀ SỚM")
+        self.assertEqual(rows["E1"]["Ghi chú"], s.early_leave_note)
+        self.assertEqual(rows["E2"]["Tình trạng về"], "")
+        self.assertEqual(s.counts(), {"CÓ MẶT": 1, "ĐI TRỄ": 0, "VẮNG": 2, "VỀ SỚM": 1})
 
-    def test_cooldown(self):
+    def test_on_time_leave_boundaries(self):
+        s = AttendanceSession("2026-12-27", self.employees, cooldown_seconds=0)
+        s.record(_mr("E1"), datetime(2026, 12, 27, 9, 0))
+        s.record(_mr("E2"), datetime(2026, 12, 27, 9, 0))
+        out1 = s.record(_mr("E1"), datetime(2026, 12, 27, 16, 55, 0))   # đúng mốc -> VỀ ĐÚNG GIỜ
+        out2 = s.record(_mr("E2"), datetime(2026, 12, 27, 17, 5))
+        self.assertEqual((out1.kind, out1.status, out1.note), ("OUT", "VỀ ĐÚNG GIỜ", ""))
+        self.assertEqual((out2.kind, out2.status), ("OUT", "VỀ ĐÚNG GIỜ"))
+        rows = {r["Mã"]: r for r in s.summary()}
+        self.assertEqual(rows["E1"]["Giờ về"], "16:55:00")
+        self.assertEqual(rows["E1"]["Tình trạng về"], "VỀ ĐÚNG GIỜ")
+        self.assertEqual(rows["E2"]["Ghi chú"], "")
+        self.assertEqual(s.counts()["VỀ SỚM"], 0)
+
+    def test_multiple_out_uses_last_leave(self):
+        s = AttendanceSession("2026-12-27", self.employees, cooldown_seconds=0)
+        s.record(_mr("E1"), datetime(2026, 12, 27, 8, 0))
+        out1 = s.record(_mr("E1"), datetime(2026, 12, 27, 11, 30))   # ra giữa buổi -> nhắc giấy
+        out2 = s.record(_mr("E1"), datetime(2026, 12, 27, 17, 5))    # về cuối ngày -> đúng giờ
+        self.assertEqual(out1.status, "VỀ SỚM")
+        self.assertEqual(out2.status, "VỀ ĐÚNG GIỜ")
+        row = {r["Mã"]: r for r in s.summary()}["E1"]
+        self.assertEqual(row["Giờ vào"], "08:00:00")
+        self.assertEqual(row["Giờ về"], "17:05:00")
+        self.assertEqual(row["Tình trạng về"], "VỀ ĐÚNG GIỜ")
+        self.assertEqual(row["Ghi chú"], "")
+        self.assertEqual([e.kind for e in s.events], ["IN", "OUT", "OUT"])
+        self.assertEqual(s.counts(), {"CÓ MẶT": 1, "ĐI TRỄ": 0, "VẮNG": 2, "VỀ SỚM": 0})
+
+    def test_unknown_and_cooldown(self):
         s = AttendanceSession("2026-12-27", self.employees, cooldown_seconds=30)
-        self.assertIsNotNone(s.record(_mr("E1"), datetime(2026, 12, 27, 7, 3)))
-        self.assertIsNone(s.record(_mr("E1"), datetime(2026, 12, 27, 7, 3, 10)))
-        self.assertIsNotNone(s.record(_mr("E1"), datetime(2026, 12, 27, 7, 4)))
+        s.record(None, datetime(2026, 12, 27, 9, 1))
+        s.record_unknown(0.22, datetime(2026, 12, 27, 9, 2))
+        self.assertEqual(s.unknown_count(), 2)
+        self.assertEqual(s.events[0].kind, "UNKNOWN")
+        ev1 = s.record(_mr("E1", 0.9), datetime(2026, 12, 27, 9, 3))
+        self.assertEqual((ev1.kind, ev1.status), ("IN", "CÓ MẶT"))
+        # bấm lại trong cooldown 30s -> bỏ qua (None), không thêm sự kiện
+        n_events = len(s.events)
+        self.assertIsNone(s.record(_mr("E1", 0.91), datetime(2026, 12, 27, 9, 3, 10)))
+        self.assertEqual(len(s.events), n_events)
+        # sau cooldown -> lượt RA (9:04 là về sớm)
+        ev2 = s.record(_mr("E1", 0.92), datetime(2026, 12, 27, 9, 4))
+        self.assertEqual((ev2.kind, ev2.status), ("OUT", "VỀ SỚM"))
+        self.assertEqual(s.first_checkin["E1"].status, "CÓ MẶT")
+        self.assertEqual(s.counts(), {"CÓ MẶT": 1, "ĐI TRỄ": 0, "VẮNG": 2, "VỀ SỚM": 1})
+
+    def test_record_auto_only_records_first_arrival(self):
+        s = AttendanceSession("2026-12-27", self.employees, cooldown_seconds=30)
+        ev = s.record_auto(_mr("E1", 0.9), datetime(2026, 12, 27, 8, 0))
+        self.assertEqual((ev.kind, ev.status, ev.source), ("IN", "CÓ MẶT", "webcam_auto"))
+        # người đã điểm danh -> auto bỏ qua, không tạo lượt RA ảo
+        self.assertIsNone(s.record_auto(_mr("E1", 0.91), datetime(2026, 12, 27, 8, 5)))
+        self.assertEqual(len(s.events), 1)
+        # người lạ -> auto không ghi log
+        self.assertIsNone(s.record_auto(_mr("E9", 0.2, accepted=False), datetime(2026, 12, 27, 8, 6)))
+        self.assertEqual(s.unknown_count(), 0)
+        # đến muộn trong khung auto -> ĐI TRỄ
+        ev2 = s.record_auto(_mr("E2", 0.88), datetime(2026, 12, 27, 9, 12))
+        self.assertEqual((ev2.kind, ev2.status), ("IN", "CÓ MẶT"))
+        # người đã về (có lượt OUT) vẫn không bị auto ghi lại
+        s.record(_mr("E2"), datetime(2026, 12, 27, 16, 0))
+        self.assertIsNone(s.record_auto(_mr("E2"), datetime(2026, 12, 27, 16, 1)))
+        self.assertEqual(s.counts(), {"CÓ MẶT": 2, "ĐI TRỄ": 0, "VẮNG": 1, "VỀ SỚM": 1})
 
     def test_export_csv_excel(self):
         s = AttendanceSession("2026-12-27", self.employees, cooldown_seconds=0, session_name="t")
-        s.record(_mr("E1"), datetime(2026, 12, 27, 7, 3))
+        s.record(_mr("E1"), datetime(2026, 12, 27, 8, 30))
+        s.record(_mr("E1"), datetime(2026, 12, 27, 16, 30))   # về sớm
         with tempfile.TemporaryDirectory() as td:
             c1, c2 = s.export_csv(td)
             x = s.export_excel(td)
             self.assertTrue(c1.exists() and c2.exists() and x.exists())
             self.assertGreater(x.stat().st_size, 1000)
+            with open(c1, "r", encoding="utf-8-sig") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(rows[0]["Giờ về"], "16:30:00")
+            self.assertEqual(rows[0]["Tình trạng về"], "VỀ SỚM")
+            self.assertIn("nộp giấy xin ra cổng", rows[0]["Ghi chú"])
+            with open(c2, "r", encoding="utf-8-sig") as f:
+                ev_rows = list(csv.DictReader(f))
+            self.assertIn("kind", list(ev_rows[0].keys()))
+            self.assertEqual([r["kind"] for r in ev_rows], ["IN", "OUT"])
+            import pandas as pd
+            info = pd.read_excel(x, sheet_name="ThongTin").iloc[0].to_dict()
+            self.assertEqual(info["Tan làm"], "17:00")
+            self.assertEqual(info["Về đúng giờ từ"], "16:55")
+            self.assertEqual(int(info["VỀ SỚM"]), 1)
+            cham_cong = pd.read_excel(x, sheet_name="ChamCong")
+            self.assertIn("Tình trạng về", cham_cong.columns)
+            self.assertIn("Ghi chú", cham_cong.columns)
+
+
+class TestAutoSchedule(unittest.TestCase):
+    def test_window_edges(self):
+        self.assertFalse(auto_window_active(datetime(2026, 12, 29, 6, 59, 59)))
+        self.assertTrue(auto_window_active(datetime(2026, 12, 29, 7, 0, 0)))
+        self.assertTrue(auto_window_active(datetime(2026, 12, 29, 8, 30)))
+        self.assertTrue(auto_window_active(datetime(2026, 12, 29, 8, 59, 59)))
+        self.assertFalse(auto_window_active(datetime(2026, 12, 29, 9, 0, 0)))
+        self.assertFalse(auto_window_active(datetime(2026, 12, 29, 12, 0)))
+        self.assertTrue(auto_window_active(datetime(2026, 12, 29, 16, 54), "16:00", "17:00"))
+
+    def test_overnight_window(self):
+        self.assertTrue(auto_window_active(datetime(2026, 12, 29, 22, 30), "22:00", "06:00"))
+        self.assertTrue(auto_window_active(datetime(2026, 12, 29, 5, 59), "22:00", "06:00"))
+        self.assertFalse(auto_window_active(datetime(2026, 12, 29, 6, 0), "22:00", "06:00"))
+        self.assertFalse(auto_window_active(datetime(2026, 12, 29, 12, 0), "22:00", "06:00"))
+
+    def test_follows_window_and_manual_toggle(self):
+        sch = AutoSchedule("07:00", "09:00")
+        self.assertTrue(sch.current(datetime(2026, 12, 29, 8, 0)))     # trong khung -> bật
+        self.assertFalse(sch.toggle(datetime(2026, 12, 29, 8, 0)))     # tắt thủ công
+        self.assertFalse(sch.current(datetime(2026, 12, 29, 8, 30)))
+        self.assertTrue(sch.toggle(datetime(2026, 12, 29, 8, 30)))     # bật lại thủ công
+        self.assertTrue(sch.current(datetime(2026, 12, 29, 8, 45)))
+        self.assertFalse(sch.current(datetime(2026, 12, 29, 9, 0)))    # qua 09:00 -> tự tắt
+        self.assertIsNone(sch.manual)
+        self.assertTrue(sch.toggle(datetime(2026, 12, 29, 10, 0)))     # ngoài khung: bật tay
+        self.assertTrue(sch.current(datetime(2026, 12, 29, 10, 5)))
+        self.assertTrue(sch.current(datetime(2026, 12, 30, 6, 59)))    # vẫn giữ bật tay
+        self.assertTrue(sch.current(datetime(2026, 12, 30, 7, 0)))     # tới 07:00 -> theo lịch
+        self.assertIsNone(sch.manual)
+        self.assertFalse(sch.current(datetime(2026, 12, 30, 9, 0)))    # 09:00 -> tự tắt
+
+    def test_manual_flag_initial(self):
+        self.assertTrue(AutoSchedule("07:00", "09:00", manual=True).current(datetime(2026, 12, 29, 10, 0)))
+        self.assertFalse(AutoSchedule("07:00", "09:00", manual=False).current(datetime(2026, 12, 29, 8, 0)))
+
+
+class TestAttendanceConfig(unittest.TestCase):
+    def test_default_yaml_matches_rules(self):
+        cfg = load_config()
+        a = cfg["attendance"]
+        self.assertEqual((a["work_start"], a["late_after"], a["leave_at"], a["leave_grace"]),
+                         ("09:00", "09:15", "17:00", "16:55"))
+        self.assertEqual((a["auto_window_start"], a["auto_window_end"]), ("07:00", "09:00"))
+        self.assertIn("nộp giấy xin ra cổng", a["early_leave_note"])
 
 
 class TestConditions(unittest.TestCase):

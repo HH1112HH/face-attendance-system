@@ -15,8 +15,13 @@ thresholds:
   enhance_gamma: 2.2              # gamma làm sáng ảnh khi thiếu sáng (phương pháp chọn trên validation)
 
 attendance:
-  work_start: "07:00"             # giờ bắt đầu làm việc
-  late_after: "07:15"             # sau thời điểm này bị tính đi trễ
+  work_start: "09:00"             # giờ bắt đầu làm việc (đi làm lúc 9h)
+  late_after: "09:15"             # chấm sau thời điểm này (khoan 15 phút) -> ĐI TRỄ
+  leave_at: "17:00"               # giờ tan làm (về lúc 17h)
+  leave_grace: "16:55"            # bấm về từ mốc này trở đi = VỀ ĐÚNG GIỜ; trước đó = VỀ SỚM + nhắc nộp giấy
+  early_leave_note: "Về sớm — nộp giấy xin ra cổng để về"
+  auto_window_start: "07:00"      # đầu khung giờ chế độ TỰ ĐỘNG luôn bật
+  auto_window_end: "09:00"        # hết khung này auto tự tắt, chỉ chấm thủ công (nút bấm / SPACE)
   cooldown_seconds: 30            # không ghi trùng một người trong khoảng thời gian này
   vote_frames: 3                  # số khung hình dùng cho bình chọn đa khung hình
 

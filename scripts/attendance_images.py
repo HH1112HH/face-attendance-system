@@ -1,8 +1,11 @@
 """Chấm công từ danh sách ảnh chụp (mỗi ảnh = một lượt quẹt thẻ).
 
+Ảnh hàng loạt dùng để ghi lượt VÀO đầu tiên trong ngày (mỗi người tối đa 1 lượt;
+ảnh trùng của cùng người được bỏ qua) — lượt RA / về sớm chấm qua webcam hoặc giao diện.
+
 Ví dụ:
   .venv\\Scripts\\python.exe -X utf8 he_thong_cham_cong\\scripts\\attendance_images.py ^
-      --images thu_muc_anh --session-name demo --time 07:05 --date 2026-12-27
+      --images thu_muc_anh --session-name demo --time 08:30 --date 2026-12-29
 """
 from __future__ import annotations
 
@@ -69,7 +72,10 @@ def main() -> None:
     a = cfg["attendance"]
     session = AttendanceSession(session_date=args.date, employees=db.info(),
                                 work_start=a["work_start"], late_after=a["late_after"],
-                                cooldown_seconds=0, session_name=args.session_name)
+                                cooldown_seconds=0, session_name=args.session_name,
+                                leave_at=a.get("leave_at", "17:00"),
+                                leave_grace=a.get("leave_grace", "16:55"),
+                                early_leave_note=a.get("early_leave_note", ""))
     images = gather_images(args.images)
     if args.time:
         when = datetime.strptime(f"{args.date} {args.time}", "%Y-%m-%d %H:%M")
@@ -87,7 +93,8 @@ def main() -> None:
         accepted_any = False
         for fm in fr.faces:
             if fm.match.accepted:
-                session.record(fm.match, when, source=p.name)
+                # ảnh hàng loạt = lượt VÀO: mỗi người chỉ ghi 1 lần (ảnh trùng bị bỏ qua)
+                session.record_auto(fm.match, when, source=p.name)
                 accepted_any = True
         if not accepted_any and fr.best is not None:
             # chỉ ghi 1 sự kiện "người lạ" cho khuôn mặt ứng viên tốt nhất (tránh nhiễu khuôn mặt nền)
@@ -100,7 +107,9 @@ def main() -> None:
 
     print(f"\n=== Phiên chấm công: {args.session_name} ({args.date}) | ngưỡng={system.threshold:.2f} ===")
     for row in session.summary():
-        print(f"  {row['Mã']:>7s} | {row['Họ và tên']:<28s} | {row['Giờ vào'] or '--:--':>5s} | {row['Trạng thái']}")
+        extra = (f" | về {row['Giờ về']} {row['Tình trạng về']}" if row["Giờ về"] else "")
+        print(f"  {row['Mã']:>7s} | {row['Họ và tên']:<28s} | {row['Giờ vào'] or '--:--':>5s} | "
+              f"{row['Trạng thái']}{extra}")
     print("Tổng hợp:", session.counts(), "| Người lạ:", session.unknown_count())
     print(f"Đã xuất: {csv_paths[0]} | {csv_paths[1]} | {xlsx_path}")
 

@@ -171,10 +171,13 @@ def build_realtime(system: AttendanceSystem, rt_cfg: Optional[dict] = None,
 
 def perform_checkin(rt: "RealtimeAttendance", session: AttendanceSession, frame_bgr,
                     when, ignore_quality: bool = False, source: str = "webcam") -> str:
-    """Chốt 1 lượt điểm danh trên khung hiện tại (nút bấm / SPACE).
+    """Chốt 1 lượt chấm công thủ công trên khung hiện tại (nút bấm / SPACE).
 
     Buộc detect + trích embedding mới (`force_embed=True`) rồi dùng kết quả bình chọn
-    đa khung của `rt`; ghi vào `session` và trả về chuỗi thông báo để hiển thị.
+    đa khung của `rt`; ghi vào `session` và trả về chuỗi thông báo để hiển thị:
+      - Lần đầu trong ngày: "CÓ MẶT: ..." hoặc "ĐI TRỄ: ...".
+      - Các lần sau: "VỀ SỚM: ... — Về sớm — nộp giấy xin ra cổng để về" hoặc "VỀ ĐÚNG GIỜ: ...".
+      - Không đạt chất lượng / cooldown / người lạ: thông báo tương ứng như trước.
     """
     fr = rt.process(frame_bgr, force_embed=True)
     if fr.quality_flags and not ignore_quality:
@@ -183,7 +186,10 @@ def perform_checkin(rt: "RealtimeAttendance", session: AttendanceSession, frame_
         ev = session.record(fr.best, when, source=source)
         if ev is None:
             return "Bo qua (cooldown)"
-        return f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
+        msg = f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
+        if ev.note:
+            msg += f" — {ev.note}"
+        return msg
     sim = float(fr.best.similarity) if fr.best is not None else 0.0
     session.record_unknown(sim, when, source=source)
     return f"Nguoi la ({sim:.2f}) - da ghi log"
