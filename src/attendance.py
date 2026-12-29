@@ -238,13 +238,12 @@ class AttendanceSystem:
         self.auto_brighten = bool(auto_brighten)
         self.enhance_gamma = float(enhance_gamma)
 
-    def recognize(self, image_bgr: np.ndarray, threshold: Optional[float] = None,
-                  use_gates: bool = True) -> FrameRecognition:
-        """Nhận diện khuôn mặt lớn nhất trong ảnh kèm cờ chất lượng (blur/dark/too_far)."""
-        import time as _time
+    def assess_quality(self, image_bgr: np.ndarray, use_gates: bool = True):
+        """Đo độ nét/độ sáng và áp dụng cổng chất lượng (blur/dark + tự làm sáng gamma).
 
-        t0 = _time.perf_counter()
-        thr = self.threshold if threshold is None else float(threshold)
+        Trả về (ảnh_dùng_để_nhận_diện, sharpness, brightness, flags). Khi ảnh tối và
+        `auto_brighten=True`, ảnh trả về đã được làm sáng bằng gamma và flags được cập nhật.
+        """
         work = image_bgr
         sharp = C.sharpness(work)
         bright = C.image_brightness(work)
@@ -266,6 +265,22 @@ class AttendanceSystem:
                     else:
                         flags = [f for f in flags if f != "blur"]
                     flags = [f for f in flags if f != "dark"]
+        return work, sharp, bright, flags
+
+    def match_embedding(self, embedding: np.ndarray,
+                        threshold: Optional[float] = None) -> MatchResult:
+        """So khớp một embedding với cơ sở dữ liệu (ngưỡng mặc định = self.threshold)."""
+        thr = self.threshold if threshold is None else float(threshold)
+        return self.db.match(embedding, thr)
+
+    def recognize(self, image_bgr: np.ndarray, threshold: Optional[float] = None,
+                  use_gates: bool = True) -> FrameRecognition:
+        """Nhận diện khuôn mặt lớn nhất trong ảnh kèm cờ chất lượng (blur/dark/too_far)."""
+        import time as _time
+
+        t0 = _time.perf_counter()
+        thr = self.threshold if threshold is None else float(threshold)
+        work, sharp, bright, flags = self.assess_quality(image_bgr, use_gates=use_gates)
         faces = self.engine.analyze(work)
         results: List[FaceMatch] = []
         if faces:
@@ -275,7 +290,7 @@ class AttendanceSystem:
             for f in faces:
                 if f.det_score < self.min_det_score:
                     continue
-                m = self.db.match(f.embedding, thr)
+                m = self.match_embedding(f.embedding, thr)
                 results.append(FaceMatch(face=f, match=m))
         accepted = [fm for fm in results if fm.match.accepted]
         best = max(accepted, key=lambda fm: fm.match.similarity).match if accepted else None

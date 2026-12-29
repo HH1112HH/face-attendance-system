@@ -25,9 +25,10 @@ face-attendance-system/
 ├── configs/default.yaml          # ngưỡng cosine, chất lượng, giờ làm việc...
 ├── src/
 │   ├── conditions.py             # 5 điều kiện chụp mô phỏng + CLAHE/gamma/auto-brighten + sharpness
-│   ├── face_engine.py            # bọc InsightFace: SCRFD + ArcFace (analyze/analyze_timed)
+│   ├── face_engine.py            # bọc InsightFace: SCRFD + ArcFace (analyze; tách detect/embed/warmup cho realtime)
 │   ├── database.py               # FaceDatabase: template trung bình 512-d, so khớp cosine
 │   ├── attendance.py             # nghiệp vụ chấm công, bình chọn đa khung, xuất CSV/Excel
+│   ├── realtime.py               # luồng webcam tối ưu: camera thread, IoU tracking, cache embedding, vote
 │   └── metrics.py                # Wilson CI, Wilson/ROC-AUC, confusion...
 ├── scripts/
 │   ├── download_lfw.py           # tải + giải nén LFW-funneled (243 MB)
@@ -37,9 +38,9 @@ face-attendance-system/
 │   ├── make_figures.py           # vẽ toàn bộ hình cho báo cáo (ra bao_cao/figures/)
 │   ├── register_faces.py         # đăng ký người dùng mới từ ảnh
 │   ├── attendance_images.py      # chấm công từ danh sách ảnh (xuất CSV + Excel)
-│   ├── attendance_webcam.py      # chấm công realtime qua webcam (SPACE: điểm danh, A: auto, Q: thoát)
+│   ├── attendance_webcam.py      # chấm công realtime qua webcam (luồng tối ưu, có FPS overlay, --stats)
 │   └── capture_dataset.py        # công cụ chụp ảnh cho 3 thành viên theo điều kiện (có --consent)
-├── tests/test_core.py            # 16 kiểm thử đơn vị (unittest)
+├── tests/                        # 46 kiểm thử đơn vị (unittest): test_core.py (16) + test_realtime.py (30)
 ├── data/                         # (tự sinh, không nằm trong repo) lfw/, nhom_photos/
 ├── models/                       # (tự tải lần đầu, không nằm trong repo) buffalo_l
 └── outputs/                      # (tự sinh, không nằm trong repo)
@@ -130,6 +131,26 @@ Xuất ra `outputs/attendance/<session>/`: `cham_cong_<session>.csv/.xlsx` (shee
 Phím: `SPACE` = điểm danh, `A` = bật/tắt tự động, `Q` = thoát và xuất báo cáo.
 `--time HH:MM` dùng giờ cố định cho demo; `--max-seconds 10` tự thoát sau 10 giây; `--ignore-quality` bỏ qua cảnh báo mờ/tối/xa.
 
+**Luồng xử lý realtime** (`src/realtime.py`, không đổi kết quả thí nghiệm LFW):
+
+1. **Camera thread** (`LatestFrameCamera`) đọc webcam liên tục và chỉ giữ khung **mới nhất** — vòng lặp nhận diện không bao giờ xử lý khung cũ nên không bị trễ tích lũy/khựng.
+2. **Phát hiện theo nhịp**: SCRFD chỉ chạy mỗi `det_interval` khung (mặc định 2) ở `det_size` 320; giữa các khung, khuôn mặt được **theo dõi bằng IoU tracking** (gán vào track cũ, làm mượt bbox để vẽ). Khi khuôn mặt nhỏ < `far_face_px` hoặc track vừa bị mất dấu, hệ thống tự thử lại ở `det_size_far` 640.
+3. **Cache embedding**: ArcFace chỉ chạy khi track mới, sau `rec_interval` khung (mặc định 6), hoặc khi bấm `SPACE` để chốt; mỗi khung tối đa `max_embeds_per_frame` track được trích embedding (mặc định 1) để không dồn phép tính nặng vào cùng khung.
+4. **Bình chọn đa khung**: kết quả chốt điểm danh (`SPACE` / auto) là kết quả bình chọn trên `vote_frames` khung gần nhất (mặc định 3 → cần ≥ 2 phiếu), dùng `vote_matches()`; track bị mất dấu sẽ xóa và bắt đầu lại lịch sử.
+5. Overlay hiển thị thêm **FPS và số ms xử lý** ở góc trên phải.
+
+Cờ CLI bổ sung: `--det-size`, `--det-interval`, `--rec-interval`, `--vote-frames`, `--threads` (số luồng ONNX Runtime), `--no-vote` (tắt bình chọn), `--stats` (in thống kê tốc độ khi thoát).
+
+Ví dụ đo tốc độ trên máy CPU 8 nhân / 12 luồng (Core i5-12450HX, 1–2 khuôn mặt):
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 scripts\attendance_webcam.py ^
+    --session-name demo_webcam --time 07:05 --auto --max-seconds 15 --stats
+# [stats] frames=312 | detect=157 lần (TB 21.8 ms) | embed=52 lần (TB 129.7 ms) | xử lý TB 34.2 ms/khung (~29.3 FPS)
+```
+
+Nếu máy vẫn chậm, giảm tải theo thứ tự: `--det-size 256`, `--det-interval 3`, `--rec-interval 8`, hoặc tăng `onnx_threads` trong config.
+
 ### 5.4. Chụp ảnh nhóm (3 thành viên) sau này
 
 ```powershell
@@ -156,11 +177,18 @@ Sau khi có ảnh, có thể dùng `register_faces.py` + `attendance_images.py` 
 | `thresholds.dark_brightness` | độ sáng trung bình để kích hoạt tăng cường sáng | `38.8` |
 | `thresholds.enhance_gamma` | gamma làm sáng khi thiếu sáng | `2.2` |
 | `attendance.work_start`, `late_after`, `cooldown_seconds` | nghiệp vụ chấm công | `07:00`, `07:15`, `30` |
+| `realtime.det_size`, `det_size_far`, `far_face_px` | SCRFD cho webcam; tự nâng lên `det_size_far` khi mặt nhỏ hơn `far_face_px` | `320`, `640`, `100` |
+| `realtime.det_interval`, `rec_interval` | số khung giữa 2 lần phát hiện / giữa 2 lần trích embedding mỗi track | `2`, `6` |
+| `realtime.max_embeds_per_frame` | tối đa số track được trích embedding trong 1 khung (giãn tải) | `1` |
+| `realtime.track_iou`, `max_miss`, `smooth_bbox` | ngưỡng IoU nối track, số lần mất dấu tối đa, hệ số làm mượt bbox | `0.35`, `6`, `0.5` |
+| `realtime.vote_frames` | số khung bình chọn khi chốt điểm danh (cần ≥ ⌈K/2⌉ phiếu) | `3` |
+| `realtime.onnx_threads`, `cv_threads` | số luồng CPU cho ONNX Runtime / OpenCV | `6`, `2` |
 
 ## 7. Kiểm thử
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -m unittest tests.test_core -v
+# Toàn bộ kiểm thử (test_core: 16 test lõi + test_realtime: 30 test tracking/cache/vote/camera giả)
+.\.venv\Scripts\python.exe -X utf8 -m unittest tests.test_core tests.test_realtime -v
 ```
 
 ## 8. Đạo đức & dữ liệu cá nhân

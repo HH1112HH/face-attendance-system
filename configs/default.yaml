@@ -20,6 +20,20 @@ attendance:
   cooldown_seconds: 30            # không ghi trùng một người trong khoảng thời gian này
   vote_frames: 3                  # số khung hình dùng cho bình chọn đa khung hình
 
+realtime:
+  det_size: 320                   # kích thước SCRFD cho webcam (320 nhanh; 640 chính xác hơn)
+  det_size_far: 640               # dùng khi khuôn mặt nhỏ hơn far_face_px (đứng xa)
+  far_face_px: 100                # cạnh ngắn bbox (pixel) coi là "đứng xa"
+  det_interval: 2                 # cứ N khung chạy phát hiện 1 lần (giữa các khung dùng IoU tracking)
+  rec_interval: 6                 # mỗi track chỉ trích embedding (ArcFace) lại sau N khung
+  max_embeds_per_frame: 1         # tối đa bao nhiêu track được trích embedding trong 1 khung (giãn tải)
+  track_iou: 0.35                 # ngưỡng IoU để nối khuôn mặt vào track cũ
+  max_miss: 6                     # số lần detect liên tiếp không thấy thì xóa track
+  vote_frames: 3                  # số khung dùng để bình chọn khi chốt điểm danh
+  smooth_bbox: 0.5                # hệ số làm mượt bbox để vẽ (0 = không mượt, 1 = giữ nguyên)
+  onnx_threads: 6                 # số luồng CPU cho ONNX Runtime (benchmark máy 8 nhân/12 luồng: 6 là tối ưu)
+  cv_threads: 2                   # số luồng CPU cho OpenCV
+
 paths:
   models: models
   data: data
