@@ -1,0 +1,26 @@
+# Cấu hình mặc định cho hệ thống chấm công nhận diện khuôn mặt (SCRFD + ArcFace)
+
+model:
+  name: buffalo_l                 # gói model InsightFace: SCRFD-10G (phát hiện) + ArcFace w600k_r50 (nhận diện)
+  det_size: 640                   # kích thước đầu vào bộ phát hiện SCRFD
+  providers: [CPUExecutionProvider]
+  allowed_modules: [detection, recognition]   # chỉ bật 2 module cần dùng để chạy nhanh
+
+thresholds:
+  cosine: 0.40                    # ngưỡng cosine chọn trên tập validation LFW (xem outputs/results/lfw_selected_threshold.json)
+  min_det_score: 0.50             # bỏ qua khuôn mặt có độ tin cậy phát hiện thấp hơn
+  blur_laplacian: 14.5            # ngưỡng lọc ảnh mờ (phương sai Laplacian vùng trung tâm; chọn trên LFW 250x250)
+  min_face_px: 50.8               # chiều cao khung khuôn mặt tối thiểu (pixel; chọn trên LFW)
+  dark_brightness: 38.8           # độ sáng trung bình dưới ngưỡng này -> coi là ảnh tối, tăng cường gamma 2,2
+  enhance_gamma: 2.2              # gamma làm sáng ảnh khi thiếu sáng (phương pháp chọn trên validation)
+
+attendance:
+  work_start: "07:00"             # giờ bắt đầu làm việc
+  late_after: "07:15"             # sau thời điểm này bị tính đi trễ
+  cooldown_seconds: 30            # không ghi trùng một người trong khoảng thời gian này
+  vote_frames: 3                  # số khung hình dùng cho bình chọn đa khung hình
+
+paths:
+  models: models
+  data: data
+  outputs: outputs

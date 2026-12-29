@@ -1,0 +1,19 @@
+# Môi trường ảo
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Dữ liệu, model và kết quả sinh ra khi chạy (không đưa lên repo)
+data/
+models/
+outputs/
+
+# IDE / môi trường cục bộ
+.vscode/
+.idea/
+.env

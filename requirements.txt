@@ -1,0 +1,17 @@
+# SCRFD + ArcFace: Phụ thuộc chính
+insightface==2.2
+onnxruntime==1.23.2
+numpy==2.2.6
+opencv-python==4.11.0.86
+scikit-image==0.25.2
+scikit-learn==1.7.2
+pandas==2.3.3
+openpyxl==3.1.5
+matplotlib==3.10.9
+pillow==12.3.0
+PyYAML==6.0.5
+requests==2.34.2
+tqdm==4.70.2
+
+# Dùng cho việc dựng báo cáo Word (ngoài hệ thống chấm công)
+python-docx==1.2.0
