@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -39,6 +40,7 @@ from PIL import Image, ImageTk  # noqa: E402
 from scripts.attendance_webcam import (add_common_args, build_pipeline,  # noqa: E402
                                        open_camera, when_of)
 from src.attendance import AutoSchedule  # noqa: E402
+from src.database import FaceDatabase  # noqa: E402
 from src.overlay import draw_overlay  # noqa: E402
 from src.realtime import LatestFrameCamera, perform_checkin  # noqa: E402
 
@@ -65,6 +67,9 @@ class AttendanceApp:
         self.args = args
         self.realtime, self.session, self.system, self.cfg, _ = build_pipeline(args)
         self.threshold = float(self.system.threshold)
+        self.db_path = (Path(args.db) if args.db
+                        else self.cfg["_paths"]["outputs"] / "db" / "face_db.npz")
+        self._register_proc: Optional[subprocess.Popen] = None
 
         cap = open_camera(args.camera)
         if cap is None:
@@ -142,12 +147,18 @@ class AttendanceApp:
         self.btn_auto = tk.Button(btns, bg=ORANGE_OFF, fg="#34495e",
                                   activebackground="#b7c0cb", command=self._on_toggle_auto, **style)
         self.btn_auto.grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=4)
+        self.btn_register = tk.Button(btns, text="🖊️  Đăng ký khuôn mặt", bg="#e8f0fe", fg=BLUE,
+                                      activebackground="#c9daf8", command=self._on_open_register, **style)
+        self.btn_register.grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=4)
+        self.btn_reload = tk.Button(btns, text="🔄  Nạp lại DB", bg="#eceff4", fg=TEXT,
+                                    activebackground="#d9dee7", command=self._on_reload_db, **style)
+        self.btn_reload.grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=4)
         self.btn_open = tk.Button(btns, text="📂  Mở thư mục báo cáo", bg="#eceff4", fg=TEXT,
                                   activebackground="#d9dee7", command=self._on_open_folder, **style)
-        self.btn_open.grid(row=1, column=0, sticky="ew", padx=(0, 4), pady=4)
+        self.btn_open.grid(row=2, column=0, sticky="ew", padx=(0, 4), pady=4)
         self.btn_quit = tk.Button(btns, text="⏹  Thoát (Q)", bg=RED, fg="white",
                                   activebackground=RED_D, command=self._on_quit, **style)
-        self.btn_quit.grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=4)
+        self.btn_quit.grid(row=2, column=1, sticky="ew", padx=(4, 0), pady=4)
         btns.columnconfigure(0, weight=1)
         btns.columnconfigure(1, weight=1)
 
@@ -168,7 +179,7 @@ class AttendanceApp:
         table = tk.Frame(right, bg=BG)
         table.pack(fill="both", expand=True, pady=(2, 6))
         cols = ("ma", "ten", "vao", "tt", "ve", "tve", "sim")
-        self.tree = ttk.Treeview(table, columns=cols, show="headings", height=8)
+        self.tree = ttk.Treeview(table, columns=cols, show="headings", height=6)
         for cid, text, wid, anchor in (("ma", "Mã", 52, "w"), ("ten", "Họ và tên", 120, "w"),
                                        ("vao", "Giờ vào", 58, "center"),
                                        ("tt", "Trạng thái", 80, "center"),
@@ -188,7 +199,7 @@ class AttendanceApp:
 
         tk.Label(right, text="Nhật ký phiên", bg=BG, fg=MUTED,
                  font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(4, 2))
-        self.log = tk.Text(right, height=6, bg="#10151c", fg="#c7d3e0", wrap="word",
+        self.log = tk.Text(right, height=5, bg="#10151c", fg="#c7d3e0", wrap="word",
                            state="disabled", font=("Consolas", 9), relief="flat", padx=8, pady=6,
                            highlightthickness=0)
         self.log.pack(fill="both")
@@ -352,6 +363,47 @@ class AttendanceApp:
         self._set_auto_button_state()
         self._log(f"Tự động (thủ công): {'BẬT' if self.auto else 'TẮT'}", print_too=True)
         self._announce(f"Tự động: {'BẬT' if self.auto else 'TẮT'}")
+
+    def _on_open_register(self) -> None:
+        """Mở giao diện đăng ký khuôn mặt (register_gui.py) trong cửa sổ riêng."""
+        self.root.focus_set()
+        if self._register_proc is not None and self._register_proc.poll() is None:
+            self._log("Giao diện đăng ký khuôn mặt đang mở sẵn (đợi vài giây để model khởi động).")
+            self._announce("Giao diện đăng ký đang mở — xem cửa sổ 'Đăng ký khuôn mặt'")
+            return
+        cmd = [sys.executable, "-X", "utf8", str(PROJECT_ROOT / "scripts" / "register_gui.py"),
+               "--db", str(self.db_path), "--camera", str(self.args.camera)]
+        if self.args.flip:
+            cmd.append("--flip")
+        try:
+            self._register_proc = subprocess.Popen(cmd, cwd=str(PROJECT_ROOT))
+        except Exception as exc:  # pragma: no cover - hiếm khi xảy ra
+            self._log(f"Không mở được giao diện đăng ký: {exc}", print_too=True)
+            return
+        self._log("Đang mở giao diện đăng ký khuôn mặt (mất 3–5 giây khởi động model)… "
+                  "Đăng ký xong bấm 🔄 Nạp lại DB để nhận người mới.", print_too=True)
+        self._announce("Đang mở giao diện đăng ký khuôn mặt…")
+
+    def _on_reload_db(self) -> None:
+        """Nạp lại FaceDatabase từ file (sau khi đăng ký / xóa người ở cửa sổ đăng ký)."""
+        self.root.focus_set()
+        if not self.db_path.exists():
+            self._log(f"Không tìm thấy DB {self.db_path} — giữ nguyên DB đang dùng.")
+            self._announce("Không tìm thấy file DB")
+            return
+        db = FaceDatabase.load(self.db_path)
+        if len(db) == 0:
+            self._log("DB rỗng — giữ nguyên DB đang dùng.")
+            self._announce("DB rỗng — không nạp")
+            return
+        self.realtime.system.db = db
+        self.system.db = db
+        self.session.employees = [{"person_id": e["person_id"], "name": e.get("name", e["person_id"])}
+                                  for e in db.info()]
+        self._update_session_label()
+        self._refresh_table()
+        self._log(f"Đã nạp lại DB: {len(db)} người ({', '.join(db.person_ids)}).", print_too=True)
+        self._announce(f"Đã nạp lại DB: {len(db)} người")
 
     def _on_open_folder(self) -> None:
         self.root.focus_set()

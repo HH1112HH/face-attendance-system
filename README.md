@@ -42,10 +42,11 @@ cd face-attendance-system
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 3. Đăng ký khuôn mặt của bạn (3–5 ảnh đủ sáng, chính diện)
-.\.venv\Scripts\python.exe -X utf8 scripts\register_faces.py --id NV001 --name "Nguyen Van A" --images anh\NV001\enroll
+# 3. Đăng ký khuôn mặt của bạn bằng giao diện (chụp webcam hoặc nạp thư mục ảnh)
+.\.venv\Scripts\python.exe -X utf8 scripts\register_gui.py
+#    (hoặc dùng dòng lệnh: scripts\register_faces.py --id NV001 --name "Nguyen Van A" --images anh\NV001\enroll)
 
-# 4. Chạy giao diện nút bấm (auto tự bật vì đang trong khung 07:00–09:00)
+# 4. Chạy giao diện chấm công (auto tự bật vì đang trong khung 07:00–09:00)
 .\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name sang --time 08:30
 ```
 
@@ -91,7 +92,7 @@ face-attendance-system/
 │   ├── download_lfw.py / prepare_lfw.py      # tải LFW + tạo danh sách chia dữ liệu
 │   └── run_lfw_experiment.py / run_solutions_experiment.py / make_figures.py
 ├── docs/me01/                    # kết quả thử nghiệm thêm khuôn mặt thành viên (báo cáo + CSV)
-├── tests/                        # 112 kiểm thử đơn vị (6 file, chạy ~2 giây)
+├── tests/                        # 117 kiểm thử đơn vị (6 file, chạy ~2 giây)
 ├── requirements.txt
 └── README.md
 ```
@@ -174,6 +175,8 @@ ngay từ đầu; `--stats` in thống kê khi thoát.
 |---|---|
 | **📷 Điểm danh** | Chốt bằng khung hình hiện tại: lần đầu = **vào**, các lần bấm sau = **về** (kèm nhắc nộp giấy nếu về sớm) |
 | **🔄 Tự động BẬT/TẮT** | Theo khung giờ 07:00–09:00 (tự bật/tắt); bấm để bật/tắt thủ công bất cứ lúc nào |
+| **🖊️ Đăng ký khuôn mặt** | Mở thẳng giao diện đăng ký (`register_gui.py`) ở cửa sổ riêng — dùng cùng file DB với phiên đang chạy |
+| **🔄 Nạp lại DB** | Nạp lại danh sách người từ file DB sau khi đăng ký / xóa người (không cần khởi động lại) |
 | **📂 Mở thư mục báo cáo** | Mở thẳng thư mục chứa CSV/Excel của phiên |
 | **⏹ Thoát (Q)** | Dừng và xuất báo cáo |
 
@@ -262,12 +265,12 @@ accuracy 0.934–0.994 và AUC 0.972–0.996 tùy điều kiện; pipeline tổn
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-**112 test** (~2 giây, không cần camera/model):
+**117 test** (~2 giây, không cần camera/model):
 `test_core` (25: nghiệp vụ chấm công, vào/ra, về sớm, khung auto, cấu hình) ·
 `test_realtime` (30: tracking/cache/vote/camera thread) ·
 `test_evaluate_new_member` (14) · `test_overlay_and_checkin` (16) ·
 `test_enrollment` (19: chất lượng ảnh đăng ký, loại outlier, cảnh báo trùng) ·
-`test_gui_keys` (8: phím tắt SPACE/A/Q của 2 giao diện).
+`test_gui_keys` (13: phím tắt SPACE/A/Q, nút mở đăng ký khuôn mặt chống mở trùng & nạp lại DB).
 
 ## 🔐 Đạo đức & dữ liệu cá nhân
 

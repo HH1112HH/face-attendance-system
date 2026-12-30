@@ -1,11 +1,15 @@
 """Kiểm thử xử lý phím tắt của 2 giao diện (không mở cửa sổ Tk thật)."""
 from __future__ import annotations
 
+import argparse
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -113,6 +117,92 @@ class TestRegisterGuiKeys(unittest.TestCase):
         fake = _FakeRegisterApp(focus=None)
         self.assertIsNone(rg.RegisterApp._on_key(fake, ev("a")))
         self.assertEqual(fake.calls, [])
+
+
+class TestAttendanceGuiRegisterIntegration(unittest.TestCase):
+    """Nút '🖊️ Đăng ký khuôn mặt' (mở register_gui.py) và '🔄 Nạp lại DB' trong GUI chấm công."""
+
+    def _fake_app(self, db_path):
+        calls = {"log": [], "announce": [], "labels": 0, "tables": 0, "focus": 0}
+        fake = types.SimpleNamespace(
+            db_path=Path(db_path),
+            args=argparse.Namespace(camera=0, flip=False),
+            _register_proc=None,
+            root=types.SimpleNamespace(focus_set=lambda: calls.__setitem__("focus", calls["focus"] + 1)),
+            _log=lambda text, print_too=False: calls["log"].append(text),
+            _announce=lambda text, seconds=3.0: calls["announce"].append(text),
+            _update_session_label=lambda: calls.__setitem__("labels", calls["labels"] + 1),
+            _refresh_table=lambda: calls.__setitem__("tables", calls["tables"] + 1),
+        )
+        return fake, calls
+
+    def test_open_register_launches_register_gui_process(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "face_db.npz"
+            fake, calls = self._fake_app(db_path)
+            with mock.patch.object(ag.subprocess, "Popen") as popen:
+                ag.AttendanceApp._on_open_register(fake)
+            self.assertEqual(popen.call_count, 1)
+            cmd = popen.call_args[0][0]
+            self.assertEqual(cmd[0], sys.executable)
+            self.assertIn(str(PROJECT_ROOT / "scripts" / "register_gui.py"), cmd)
+            self.assertEqual(cmd[cmd.index("--db") + 1], str(db_path))
+            self.assertEqual(cmd[cmd.index("--camera") + 1], "0")
+            self.assertNotIn("--flip", cmd)
+            self.assertTrue(any("giao diện đăng ký" in t for t in calls["log"]))
+
+    def test_open_register_does_not_spawn_twice_while_running(self):
+        fake, calls = self._fake_app(Path("x.npz"))
+        running = mock.MagicMock()
+        running.poll.return_value = None          # process đăng ký vẫn đang mở
+        fake._register_proc = running
+        with mock.patch.object(ag.subprocess, "Popen") as popen:
+            ag.AttendanceApp._on_open_register(fake)
+        popen.assert_not_called()
+        self.assertTrue(any("đang mở" in t for t in calls["log"]))
+        # process đã đóng -> bấm lại thì mở cửa sổ mới bình thường
+        running.poll.return_value = 0
+        with mock.patch.object(ag.subprocess, "Popen") as popen:
+            ag.AttendanceApp._on_open_register(fake)
+        self.assertEqual(popen.call_count, 1)
+
+    def test_open_register_passes_flip(self):
+        fake, _calls = self._fake_app(Path("x.npz"))
+        fake.args.flip = True
+        with mock.patch.object(ag.subprocess, "Popen") as popen:
+            ag.AttendanceApp._on_open_register(fake)
+        self.assertIn("--flip", popen.call_args[0][0])
+
+    def test_reload_db_updates_system_and_employees(self):
+        from src.database import FaceDatabase
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "face_db.npz"
+            db = FaceDatabase()
+            db.add_person("P1", "An", [np.ones(512, dtype=np.float32)])
+            db.save(db_path)
+            old_db = FaceDatabase()
+            fake, calls = self._fake_app(db_path)
+            fake.realtime = types.SimpleNamespace(system=types.SimpleNamespace(db=old_db))
+            fake.system = fake.realtime.system
+            fake.session = types.SimpleNamespace(employees=[])
+            ag.AttendanceApp._on_reload_db(fake)
+            self.assertEqual(fake.realtime.system.db.person_ids, ["P1"])
+            self.assertIs(fake.system.db, fake.realtime.system.db)
+            self.assertEqual(fake.session.employees, [{"person_id": "P1", "name": "An"}])
+            self.assertEqual((calls["labels"], calls["tables"]), (1, 1))
+            self.assertTrue(any("Đã nạp lại DB: 1 người" in t for t in calls["log"]))
+
+    def test_reload_db_missing_file_keeps_old(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake, calls = self._fake_app(Path(td) / "missing.npz")
+            old_db = object()
+            fake.realtime = types.SimpleNamespace(system=types.SimpleNamespace(db=old_db))
+            fake.system = fake.realtime.system
+            fake.session = types.SimpleNamespace(employees=[])
+            ag.AttendanceApp._on_reload_db(fake)
+            self.assertIs(fake.realtime.system.db, old_db)
+            self.assertEqual(fake.session.employees, [])
+            self.assertTrue(any("Không tìm thấy DB" in t for t in calls["log"]))
 
 
 if __name__ == "__main__":
