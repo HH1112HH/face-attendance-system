@@ -103,7 +103,7 @@ class AttendanceApp:
         self.root.geometry("1340x800")
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_quit)
-        for key in ("a", "A", "q", "Q"):
+        for key in ("a", "A", "q", "Q", "space", "Return", "KP_Enter"):
             self.root.bind(f"<KeyPress-{key}>", self._on_key)
 
         # --- vùng video (trái) ---
@@ -200,6 +200,17 @@ class AttendanceApp:
                   f"ngoài khung chỉ chấm thủ công (nút 📷 / SPACE).")
         self._log(f"Tự động ban đầu: {'BẬT' if self.auto else 'TẮT'} "
                   f"(giờ {when_of(self.args).strftime('%H:%M')}).")
+        # SPACE luôn = Điểm danh kể cả khi một nút bấm đang giữ focus (tránh kích hoạt nhầm nút khác)
+        self._bind_keys_widgets(self.root)
+        self.root.after(200, self.root.focus_force)
+
+    def _bind_keys_widgets(self, widget) -> None:
+        """Gắn phím tắt SPACE/Enter vào mọi nút để phím luôn có tác dụng dù nút đang giữ focus."""
+        for child in widget.winfo_children():
+            if isinstance(child, (tk.Button, ttk.Button, ttk.Treeview)):
+                child.bind("<KeyPress-space>", self._on_key)
+                child.bind("<KeyPress-Return>", self._on_key)
+            self._bind_keys_widgets(child)
 
     # ------------------------------------------------------- cập nhật ------
     def _set_auto_button_state(self) -> None:
@@ -327,6 +338,7 @@ class AttendanceApp:
     def _on_checkin(self) -> None:
         if not self._running:
             return
+        self.root.focus_set()                 # trả focus về cửa sổ chính để SPACE luôn = Điểm danh
         msg = perform_checkin(self.realtime, self.session, self.frame, when_of(self.args),
                               ignore_quality=self.args.ignore_quality)
         self._log(f"Điểm danh tay: {msg}", print_too=True)
@@ -335,12 +347,14 @@ class AttendanceApp:
         self._refresh_status()
 
     def _on_toggle_auto(self) -> None:
+        self.root.focus_set()
         self.auto = self.sched.toggle(when_of(self.args))
         self._set_auto_button_state()
         self._log(f"Tự động (thủ công): {'BẬT' if self.auto else 'TẮT'}", print_too=True)
         self._announce(f"Tự động: {'BẬT' if self.auto else 'TẮT'}")
 
     def _on_open_folder(self) -> None:
+        self.root.focus_set()
         out_dir = (Path(self.args.out) if self.args.out
                    else self.cfg["_paths"]["outputs"] / "attendance" / self.args.session_name)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -349,10 +363,15 @@ class AttendanceApp:
 
     def _on_key(self, event=None) -> Optional[str]:
         key = getattr(event, "keysym", "")
+        if key in ("space", "Return", "KP_Enter"):
+            self._on_checkin()
+            return "break"
         if key in ("a", "A"):
             self._on_toggle_auto()
-        elif key in ("q", "Q"):
+            return "break"
+        if key in ("q", "Q"):
             self._on_quit()
+            return "break"
         return None
 
     def _on_quit(self, event=None) -> None:

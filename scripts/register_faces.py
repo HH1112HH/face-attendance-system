@@ -20,6 +20,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.config import load_config  # noqa: E402
 from src.database import FaceDatabase  # noqa: E402
+from src.enrollment import (get_enrollment_cfg, pick_template,  # noqa: E402
+                            warn_duplicates)
 from src.face_engine import FaceEngine  # noqa: E402
 
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
@@ -99,9 +101,28 @@ def main() -> None:
     if not embs:
         print("Không có ảnh nào phát hiện được khuôn mặt -> chưa đăng ký.")
         return
-    db.add_person(args.id, args.name, embs, replace=True)
+    e_cfg = get_enrollment_cfg(cfg)
+    # Dựng template dùng chung logic với register_gui.py: tự loại tối đa 1 ảnh outlier (nếu đủ ảnh)
+    try:
+        pick = pick_template(embs, outlier_cosine=float(e_cfg["outlier_cosine"]),
+                             min_count=min(int(e_cfg["min_count"]), len(embs)))
+    except ValueError as exc:
+        print(f"Không tạo được template: {exc}")
+        return
+    used = [embs[i] for i in pick.kept]
+    if pick.dropped:
+        print("  [loại outlier] ảnh #" + ", #".join(str(i + 1) for i in pick.dropped)
+              + " lệch quá xa so với các ảnh còn lại")
+    print(f"  cosine chéo giữa {len(used)} ảnh dùng: TB {pick.pairwise_mean:.3f} "
+          f"(min {pick.pairwise_min:.3f})")
+    dups = warn_duplicates(pick.template, db, float(e_cfg["duplicate_warn_cosine"]),
+                           exclude_id=args.id)
+    for d in dups:
+        print(f"  [cảnh báo] giống {d['person_id']} - {d['name']} (cosine {d['similarity']:.3f}) "
+              f"— kiểm tra có trùng người không")
+    db.add_person(args.id, args.name, used, replace=True)
     db.save(db_path)
-    print(f"Đã đăng ký {args.id} - {args.name} từ {len(embs)}/{len(images)} ảnh; lưu tại {db_path}")
+    print(f"Đã đăng ký {args.id} - {args.name} từ {len(used)}/{len(images)} ảnh; lưu tại {db_path}")
 
 
 if __name__ == "__main__":

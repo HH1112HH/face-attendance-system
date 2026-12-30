@@ -34,6 +34,16 @@ DEFAULTS: Dict[str, Any] = {
         "cooldown_seconds": 30,
         "vote_frames": 3,
     },
+    "enrollment": {
+        "target_count": 5,
+        "min_count": 3,
+        "min_det_score": 0.60,
+        "min_face_px": 120,
+        "min_sharpness": 40.0,
+        "min_brightness": 55.0,
+        "outlier_cosine": 0.15,
+        "duplicate_warn_cosine": 0.40,
+    },
     "paths": {"models": "models", "data": "data", "outputs": "outputs"},
 }
 

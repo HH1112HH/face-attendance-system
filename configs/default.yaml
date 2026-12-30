@@ -39,6 +39,16 @@ realtime:
   onnx_threads: 6                 # số luồng CPU cho ONNX Runtime (benchmark máy 8 nhân/12 luồng: 6 là tối ưu)
   cv_threads: 2                   # số luồng CPU cho OpenCV
 
+enrollment:
+  target_count: 5                 # số ảnh nên chụp để đăng ký (3–5 ảnh là đủ, đúng điều kiện chấm công)
+  min_count: 3                    # số ảnh tối thiểu sau khi loại outlier
+  min_det_score: 0.60             # bỏ ảnh có độ tin cậy phát hiện thấp hơn
+  min_face_px: 120                # cạnh ngắn khuôn mặt tối thiểu (pixel, webcam 640x480)
+  min_sharpness: 40.0             # phương sai Laplacian vùng trung tâm tối thiểu (ảnh đủ nét)
+  min_brightness: 55.0            # độ sáng trung bình tối thiểu (ảnh đủ sáng)
+  outlier_cosine: 0.15            # loại ảnh lệch template trung bình quá mức (1 - cosine > ngưỡng này)
+  duplicate_warn_cosine: 0.40     # cảnh báo nếu template mới giống người đã có trong DB >= ngưỡng này
+
 paths:
   models: models
   data: data

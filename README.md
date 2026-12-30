@@ -23,7 +23,8 @@ nghiêng đầu, đứng xa, ảnh mờ) trên tập LFW và các giải pháp c
 | 📷 Webcam thời gian thực | Nhận diện mượt 15–30 FPS nhờ IoU tracking + chỉ trích embedding khi cần (xem mục Hiệu năng) |
 | ⏰ Vào / ra, đi trễ, về sớm | Lần đầu = **Giờ vào** (CÓ MẶT / ĐI TRỄ); các lần sau = **Giờ về** (VỀ SỚM + nhắc nộp giấy ra cổng / VỀ ĐÚNG GIỜ); lấy lần về cuối làm tổng hợp |
 | 🤖 Tự động theo khung giờ | Tự bật 07:00–09:00, tự tắt ngoài khung, chỉ ghi lượt vào 1 lần/người; vẫn bật/tắt tay được |
-| 🖱️ Giao diện nút bấm | Cửa sổ Tkinter thân thiện: nút **Điểm danh / Tự động BẬT-TẮT / Mở báo cáo / Thoát**, bảng điểm danh (Giờ vào, Giờ về, Tình trạng về…), nhật ký phiên |
+| 🖱️ Giao diện nút bấm | Cửa sổ Tkinter thân thiện: nút **Điểm danh / Tự động BẬT-TẮT / Mở báo cáo / Thoát**, bảng điểm danh (Giờ vào, Giờ về, Tình trạng về…), nhật ký phiên. Phím `SPACE` luôn = Điểm danh (kể cả khi nút khác đang giữ focus) |
+| 🖊️ Giao diện đăng ký khuôn mặt | `register_gui.py` — chụp webcam hoặc nạp ảnh từ thư mục, **đèn chất lượng** (điểm tin cậy / cỡ mặt / đủ nét / đủ sáng), tự lọc ảnh kém, **loại ảnh outlier**, **cảnh báo trùng người**, xóa người trong DB |
 | ⌨️ Chế độ phím tắt | Cửa sổ OpenCV gọn: `SPACE` điểm danh, `A` tự động, `Q` thoát |
 | 🖼️ Chấm công từ ảnh | Quét cả thư mục ảnh như từng lượt quẹt thẻ, xuất CSV + Excel (3 sheet) |
 | 🗂️ Đăng ký khuôn mặt | `register_faces.py` — thêm/sửa/xóa người, xem danh sách |
@@ -76,10 +77,12 @@ face-attendance-system/
 │   ├── database.py               # FaceDatabase: lưu template, so khớp cosine
 │   ├── attendance.py             # phiên chấm công, bình chọn đa khung, xuất CSV/Excel
 │   ├── realtime.py               # camera thread + IoU tracking + cache embedding + vote (chống lag)
+│   ├── enrollment.py             # đăng ký khuôn mặt: kiểm tra chất lượng ảnh, loại outlier, cảnh báo trùng
 │   ├── overlay.py                # vẽ khung/tên/trạng thái lên video (dùng chung 2 giao diện)
 │   └── metrics.py                # Wilson CI, ROC-AUC, confusion matrix…
 ├── scripts/
-│   ├── register_faces.py         # đăng ký / liệt kê / xóa khuôn mặt
+│   ├── register_faces.py         # đăng ký / liệt kê / xóa khuôn mặt (dòng lệnh)
+│   ├── register_gui.py           # 🖊️ giao diện đăng ký khuôn mặt (Tkinter: webcam + nạp thư mục)
 │   ├── attendance_gui.py         # 🖱️ giao diện nút bấm (Tkinter)
 │   ├── attendance_webcam.py      # ⌨️ chấm công webcam (phím tắt, kèm cờ --gui)
 │   ├── attendance_images.py      # chấm công hàng loạt từ thư mục ảnh
@@ -88,14 +91,47 @@ face-attendance-system/
 │   ├── download_lfw.py / prepare_lfw.py      # tải LFW + tạo danh sách chia dữ liệu
 │   └── run_lfw_experiment.py / run_solutions_experiment.py / make_figures.py
 ├── docs/me01/                    # kết quả thử nghiệm thêm khuôn mặt thành viên (báo cáo + CSV)
-├── tests/                        # 72 kiểm thử đơn vị (4 file, chạy < 2 giây)
+├── tests/                        # 112 kiểm thử đơn vị (6 file, chạy ~2 giây)
 ├── requirements.txt
 └── README.md
 ```
 
 ## 📖 Hướng dẫn sử dụng
 
-### 1) Đăng ký khuôn mặt
+### 1) Đăng ký khuôn mặt — giao diện nút bấm 🖊️ (khuyên dùng)
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 scripts\register_gui.py
+# hoặc chỉ định DB khác: register_gui.py --db outputs\db\face_db.npz
+```
+
+| Thành phần | Công dụng |
+|---|---|
+| **📷 Chụp ảnh (SPACE)** | Đếm ngược 2 giây rồi chụp; ảnh không đạt chất lượng sẽ báo lý do và không tính |
+| **📂 Nạp thư mục** | Lấy ảnh chân dung có sẵn trong thư mục (tự lọc ảnh kém, lấy tối đa 5 ảnh đạt đầu tiên) |
+| **✍️ Đăng ký** | Tạo template (tự loại tối đa 1 ảnh outlier), lưu DB + ảnh enroll; **cảnh báo nếu trùng người khác** |
+| **↺ Làm lại ảnh / 🗑️ Xóa người chọn / Chọn DB…** | Chụp lại, xóa người khỏi DB, đổi file DB |
+
+- **Đèn chất lượng** hiển thị liên tục: *Điểm tin cậy ≥ 0.60 · Cỡ mặt ≥ 120 px · Đủ nét ≥ 40 · Đủ sáng ≥ 55*
+  (ngưỡng trong `configs/default.yaml` → mục `enrollment`).
+- Cần **3–5 ảnh** (nút Đăng ký bật từ 3 ảnh; nên đủ **5 ảnh**). Ảnh lưu ở `data/nhom_photos/<Mã NV>/enroll/`
+  kèm `info.json` (có xác nhận đồng ý) — chỉ ở máy local, không đưa lên GitHub.
+- **Nên chụp thế nào cho ổn định:** đúng **điều kiện lúc chấm công** (cùng camera, 0.5–0.8 m, đủ sáng,
+  chính diện, biểu cảm tự nhiên). **Không cần** trộn ảnh tối/mờ/xa vào bộ đăng ký — lợi ích nhỏ
+  (≈ +0.01–0.03 similarity) nhưng dễ kéo lệch template; hệ thống đã có tự tăng sáng khi thiếu sáng lúc chấm công.
+  Nếu chấm công lúc sáng sớm trời còn tối thì chụp enroll đúng lúc đó.
+- Khi bấm Đăng ký, hệ thống báo **cosine chéo giữa các ảnh** (càng gần 1 càng tốt, thường 0.85–0.95) và
+  **cảnh báo trùng** nếu template giống người đã có trong DB (cosine ≥ 0.40).
+
+| Khóa `enrollment.*` | Ý nghĩa | Giá trị |
+|---|---|---|
+| `target_count`, `min_count` | số ảnh nên chụp / số ảnh tối thiểu để tạo template | `5`, `3` |
+| `min_det_score`, `min_face_px` | độ tin cậy phát hiện / cỡ mặt tối thiểu | `0.60`, `120` px |
+| `min_sharpness`, `min_brightness` | độ nét (Laplacian) / độ sáng tối thiểu của ảnh | `40.0`, `55.0` |
+| `outlier_cosine` | loại ảnh lệch tâm nếu `1 − cosine(ảnh, mean) > ngưỡng` | `0.15` |
+| `duplicate_warn_cosine` | cảnh báo trùng nếu giống người trong DB ≥ ngưỡng | `0.40` |
+
+### 1b) Đăng ký khuôn mặt — dòng lệnh (`register_faces.py`)
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 scripts\register_faces.py ^
@@ -103,6 +139,7 @@ face-attendance-system/
 .\.venv\Scripts\python.exe -X utf8 scripts\register_faces.py --list
 ```
 
+Dùng chung logic với giao diện (tự loại outlier nếu ≥ 4 ảnh, cảnh báo trùng người khi in ra).
 Mỗi người nên có **3–5 ảnh đủ sáng, chính diện** để template ổn định. DB lưu tại
 `outputs/db/face_db.npz` (có thể trỏ DB khác bằng `--db`).
 
@@ -141,7 +178,8 @@ ngay từ đầu; `--stats` in thống kê khi thoát.
 | **⏹ Thoát (Q)** | Dừng và xuất báo cáo |
 
 Cửa sổ gồm video nhận diện, **bảng điểm danh trực tiếp** (Mã, Họ tên, Giờ vào, Trạng thái, Giờ về,
-Tình trạng về, Sim) và nhật ký phiên; phím tắt `SPACE / A / Q` vẫn dùng được.
+Tình trạng về, Sim) và nhật ký phiên; phím tắt dùng được ngay cả khi một nút bấm đang giữ focus:
+`SPACE` (hoặc `Enter`) = **Điểm danh**, `A` = bật/tắt tự động, `Q` = thoát.
 
 ### 5) Quy tắc chấm công: vào / ra, đi trễ, về sớm, khung tự động
 
@@ -224,8 +262,12 @@ accuracy 0.934–0.994 và AUC 0.972–0.996 tùy điều kiện; pipeline tổn
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-**85 test** (~2 giây, không cần camera/model): nghiệp vụ chấm công, vào/ra, về sớm, khung auto & DB (25) ·
-tracking/cache/vote/camera thread (30) · script đánh giá thành viên (14) · overlay & chốt điểm danh (16).
+**112 test** (~2 giây, không cần camera/model):
+`test_core` (25: nghiệp vụ chấm công, vào/ra, về sớm, khung auto, cấu hình) ·
+`test_realtime` (30: tracking/cache/vote/camera thread) ·
+`test_evaluate_new_member` (14) · `test_overlay_and_checkin` (16) ·
+`test_enrollment` (19: chất lượng ảnh đăng ký, loại outlier, cảnh báo trùng) ·
+`test_gui_keys` (8: phím tắt SPACE/A/Q của 2 giao diện).
 
 ## 🔐 Đạo đức & dữ liệu cá nhân
 
