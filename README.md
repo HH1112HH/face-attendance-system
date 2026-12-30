@@ -79,6 +79,7 @@ face-attendance-system/
 │   ├── attendance.py             # phiên chấm công, bình chọn đa khung, xuất CSV/Excel
 │   ├── realtime.py               # camera thread + IoU tracking + cache embedding + vote (chống lag)
 │   ├── enrollment.py             # đăng ký khuôn mặt: kiểm tra chất lượng ảnh, loại outlier, cảnh báo trùng
+│   ├── notify.py                 # âm báo "ting" (chuông Windows) khi CÓ MẶT / VỀ ĐÚNG GIỜ / đăng ký thành công
 │   ├── overlay.py                # vẽ khung/tên/trạng thái lên video (dùng chung 2 giao diện)
 │   └── metrics.py                # Wilson CI, ROC-AUC, confusion matrix…
 ├── scripts/
@@ -92,7 +93,7 @@ face-attendance-system/
 │   ├── download_lfw.py / prepare_lfw.py      # tải LFW + tạo danh sách chia dữ liệu
 │   └── run_lfw_experiment.py / run_solutions_experiment.py / make_figures.py
 ├── docs/me01/                    # kết quả thử nghiệm thêm khuôn mặt thành viên (báo cáo + CSV)
-├── tests/                        # 117 kiểm thử đơn vị (6 file, chạy ~2 giây)
+├── tests/                        # 126 kiểm thử đơn vị (7 file, chạy ~2 giây)
 ├── requirements.txt
 └── README.md
 ```
@@ -182,7 +183,14 @@ ngay từ đầu; `--stats` in thống kê khi thoát.
 
 Cửa sổ gồm video nhận diện, **bảng điểm danh trực tiếp** (Mã, Họ tên, Giờ vào, Trạng thái, Giờ về,
 Tình trạng về, Sim) và nhật ký phiên; phím tắt dùng được ngay cả khi một nút bấm đang giữ focus:
-`SPACE` (hoặc `Enter`) = **Điểm danh**, `A` = bật/tắt tự động, `Q` = thoát.
+`SPACE` (hoặc `Enter`) = **Điểm danh**, `A` = bật/tắt tự động, `Q` = thoát. Nút **🖊️ Đăng ký khuôn mặt**
+mở giao diện đăng ký ở cửa sổ riêng (chống mở trùng khi bấm nhiều lần); nút **🔄 Nạp lại DB** nhận người
+mới đăng ký mà không cần khởi động lại.
+
+🔔 **Âm thanh phản hồi** (chuông hệ thống Windows — bật/tắt bằng `notify.chime_enabled` trong config):
+kêu “ting” khi **CÓ MẶT** (vào đúng giờ), **VỀ ĐÚNG GIỜ** và **đăng ký khuôn mặt thành công**; im lặng khi
+**ĐI TRỄ**, **VỀ SỚM**, **NGƯỜI LẠ** (thông báo chữ vẫn hiển thị như bình thường). Áp dụng cho cả cửa sổ
+OpenCV (`attendance_webcam.py`), giao diện nút bấm (`attendance_gui.py`) và giao diện đăng ký (`register_gui.py`).
 
 ### 5) Quy tắc chấm công: vào / ra, đi trễ, về sớm, khung tự động
 
@@ -265,12 +273,13 @@ accuracy 0.934–0.994 và AUC 0.972–0.996 tùy điều kiện; pipeline tổn
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-**117 test** (~2 giây, không cần camera/model):
+**126 test** (~2 giây, không cần camera/model):
 `test_core` (25: nghiệp vụ chấm công, vào/ra, về sớm, khung auto, cấu hình) ·
 `test_realtime` (30: tracking/cache/vote/camera thread) ·
 `test_evaluate_new_member` (14) · `test_overlay_and_checkin` (16) ·
 `test_enrollment` (19: chất lượng ảnh đăng ký, loại outlier, cảnh báo trùng) ·
-`test_gui_keys` (13: phím tắt SPACE/A/Q, nút mở đăng ký khuôn mặt chống mở trùng & nạp lại DB).
+`test_gui_keys` (13: phím tắt SPACE/A/Q, nút mở đăng ký khuôn mặt chống mở trùng & nạp lại DB) ·
+`test_notify` (9: quy tắc kêu “ting”/im lặng, chuông Windows, sự kiện mới).
 
 ## 🔐 Đạo đức & dữ liệu cá nhân
 

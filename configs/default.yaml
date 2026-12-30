@@ -39,6 +39,9 @@ realtime:
   onnx_threads: 6                 # số luồng CPU cho ONNX Runtime (benchmark máy 8 nhân/12 luồng: 6 là tối ưu)
   cv_threads: 2                   # số luồng CPU cho OpenCV
 
+notify:
+  chime_enabled: true             # kêu chuông hệ thống Windows khi CÓ MẶT / VỀ ĐÚNG GIỜ / đăng ký thành công
+
 enrollment:
   target_count: 5                 # số ảnh nên chụp để đăng ký (3–5 ảnh là đủ, đúng điều kiện chấm công)
   min_count: 3                    # số ảnh tối thiểu sau khi loại outlier

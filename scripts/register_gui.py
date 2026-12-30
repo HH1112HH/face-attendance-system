@@ -39,6 +39,7 @@ from src.database import FaceDatabase  # noqa: E402
 from src.enrollment import (QualityReport, assess_enroll_frame,  # noqa: E402
                             get_enrollment_cfg, pick_template, warn_duplicates)
 from src.face_engine import FaceEngine  # noqa: E402
+from src.notify import chime_enabled, play_chime  # noqa: E402
 from src.overlay import to_ascii  # noqa: E402
 from src.realtime import LatestFrameCamera  # noqa: E402
 
@@ -67,6 +68,7 @@ class RegisterApp:
         self.args = args
         self.cfg = load_config(args.config)
         self.e_cfg = get_enrollment_cfg(self.cfg)
+        self.chime_on = chime_enabled(self.cfg)
         self.target_count = max(int(args.count if args.count else self.e_cfg["target_count"]), 1)
         self.min_count = max(1, min(int(self.e_cfg["min_count"]), self.target_count))
         self.countdown_sec = max(0.0, float(args.countdown))
@@ -574,7 +576,8 @@ class RegisterApp:
                            + " (lệch quá xa so với các ảnh còn lại)")
         msg = (f"✔ Đã đăng ký {pid} - {name}: dùng {len(pick.kept)}/{len(embs)} ảnh{dropped_txt}; "
                f"cosine chéo TB {pick.pairwise_mean:.3f} (min {pick.pairwise_min:.3f})")
-        self._log(msg, print_too=True)
+        chimed = bool(self.chime_on and play_chime())   # ting khi đăng ký thành công
+        self._log(msg + (" 🔔" if chimed else ""), print_too=True)
         self._log(f"Đã lưu DB: {self.db_path} và {len(photos)} ảnh vào {out_dir}")
         self.captured.clear()
         self._refresh_capture_state()

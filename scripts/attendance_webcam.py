@@ -36,6 +36,7 @@ from src.attendance import (AttendanceSession, AttendanceSystem, AutoSchedule,  
 from src.config import load_config  # noqa: E402
 from src.database import FaceDatabase  # noqa: E402
 from src.face_engine import FaceEngine  # noqa: E402
+from src.notify import chime_enabled, outcome_status, play_chime, should_chime  # noqa: E402
 from src.overlay import draw_overlay  # noqa: E402
 from src.realtime import (LatestFrameCamera, build_realtime, build_realtime_params,  # noqa: E402
                           perform_checkin)
@@ -147,6 +148,7 @@ def main() -> None:
         return
 
     realtime, session, system, cfg, _ = build_pipeline(args)
+    chime_on = chime_enabled(cfg)
 
     cap = open_camera(args.camera)
     if cap is None:
@@ -227,17 +229,24 @@ def main() -> None:
             if confirm_manual or confirm_auto:
                 if confirm_manual:
                     # Chốt thủ công (SPACE/S): buộc detect + trích embedding mới rồi bình chọn
+                    n0 = len(session.events)
                     new_msg = perform_checkin(realtime, session, frame, when,
                                               ignore_quality=args.ignore_quality)
-                    print(new_msg, flush=True)
+                    chimed = chime_on and should_chime(outcome_status(session, n0))
+                    if chimed:
+                        play_chime()          # ting khi CÓ MẶT / VỀ ĐÚNG GIỜ (im khi trễ / về sớm / người lạ)
+                    print(new_msg + (" 🔔" if chimed else ""), flush=True)
                 else:
                     # Auto: chỉ ghi lượt VÀO cho người chưa điểm danh (không ép embed lại -> không khựng)
                     new_msg = ""
                     if fr.quality_ok and fr.best is not None and fr.best.accepted:
                         ev = session.record_auto(fr.best, when, source="webcam_auto")
                         if ev is not None:
+                            chimed = chime_on and should_chime(ev.status)
+                            if chimed:
+                                play_chime()
                             new_msg = f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
-                            print(new_msg, flush=True)
+                            print(new_msg + (" 🔔" if chimed else ""), flush=True)
                 if new_msg:
                     message = new_msg
                     message_until = now + 3.0

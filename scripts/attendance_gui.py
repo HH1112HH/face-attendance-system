@@ -41,6 +41,8 @@ from scripts.attendance_webcam import (add_common_args, build_pipeline,  # noqa:
                                        open_camera, when_of)
 from src.attendance import AutoSchedule  # noqa: E402
 from src.database import FaceDatabase  # noqa: E402
+from src.notify import (chime_enabled, outcome_status, play_chime,  # noqa: E402
+                        should_chime)
 from src.overlay import draw_overlay  # noqa: E402
 from src.realtime import LatestFrameCamera, perform_checkin  # noqa: E402
 
@@ -70,6 +72,7 @@ class AttendanceApp:
         self.db_path = (Path(args.db) if args.db
                         else self.cfg["_paths"]["outputs"] / "db" / "face_db.npz")
         self._register_proc: Optional[subprocess.Popen] = None
+        self.chime_on = chime_enabled(self.cfg)
 
         cap = open_camera(args.camera)
         if cap is None:
@@ -328,8 +331,9 @@ class AttendanceApp:
                         and self.fr.best.accepted and self.fr.best.person_id):
                     ev = self.session.record_auto(self.fr.best, when, source="webcam_auto")
                     if ev is not None:
+                        chimed = self._maybe_chime(ev.status)
                         text = f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
-                        self._log(f"Tự động: {text}", print_too=True)
+                        self._log(f"Tự động: {text}{' 🔔' if chimed else ''}", print_too=True)
                         self._announce(text)
                         self._refresh_table()
 
@@ -346,13 +350,22 @@ class AttendanceApp:
         self.root.after(40, self._tick)
 
     # ------------------------------------------------------- hành động ----
+    def _maybe_chime(self, status: Optional[str]) -> bool:
+        """Kêu chuông 'ting' nếu trạng thái là sự kiện tích cực (CÓ MẶT / VỀ ĐÚNG GIỜ)."""
+        if self.chime_on and should_chime(status):
+            play_chime()
+            return True
+        return False
+
     def _on_checkin(self) -> None:
         if not self._running:
             return
         self.root.focus_set()                 # trả focus về cửa sổ chính để SPACE luôn = Điểm danh
+        n0 = len(self.session.events)
         msg = perform_checkin(self.realtime, self.session, self.frame, when_of(self.args),
                               ignore_quality=self.args.ignore_quality)
-        self._log(f"Điểm danh tay: {msg}", print_too=True)
+        chimed = self._maybe_chime(outcome_status(self.session, n0))
+        self._log(f"Điểm danh tay: {msg}{' 🔔' if chimed else ''}", print_too=True)
         self._announce(msg)
         self._refresh_table()
         self._refresh_status()

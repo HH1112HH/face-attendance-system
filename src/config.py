@@ -34,6 +34,9 @@ DEFAULTS: Dict[str, Any] = {
         "cooldown_seconds": 30,
         "vote_frames": 3,
     },
+    "notify": {
+        "chime_enabled": True,
+    },
     "enrollment": {
         "target_count": 5,
         "min_count": 3,
