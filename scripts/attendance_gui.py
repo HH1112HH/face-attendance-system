@@ -64,6 +64,33 @@ STATUS_COLORS = {"CÓ MẶT": GREEN, "ĐI TRỄ": "#e67e22", "VẮNG": "#95a5a6"
                  "VỀ SỚM": RED, "VỀ ĐÚNG GIỜ": GREEN}
 
 
+def build_register_command(db_path, camera: int, flip: bool = False,
+                           frozen: bool = False, exe_path: Optional[str] = None,
+                           project_root: Optional[Path] = None) -> list:
+    """Tạo lệnh mở giao diện đăng ký khuôn mặt.
+
+    - Chạy từ mã nguồn: gọi Python chạy `scripts/register_gui.py`.
+    - Chạy từ bản đóng gói (.exe): gọi `DangKyKhuonMat.exe` nằm cạnh file thực thi.
+    Trả về list rỗng nếu là bản đóng gói nhưng không tìm thấy file .exe đi kèm.
+    """
+    common = ["--db", str(db_path), "--camera", str(int(camera))]
+    if frozen:
+        base = Path(exe_path).resolve().parent if exe_path else Path(sys.executable).resolve().parent
+        for name in ("DangKyKhuonMat.exe", "register_gui.exe"):
+            exe = base / name
+            if exe.exists():
+                cmd = [str(exe)] + common
+                if flip:
+                    cmd.append("--flip")
+                return cmd
+        return []
+    root = Path(project_root) if project_root else PROJECT_ROOT
+    cmd = [sys.executable, "-X", "utf8", str(root / "scripts" / "register_gui.py")] + common
+    if flip:
+        cmd.append("--flip")
+    return cmd
+
+
 class AttendanceApp:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
@@ -378,18 +405,22 @@ class AttendanceApp:
         self._announce(f"Tự động: {'BẬT' if self.auto else 'TẮT'}")
 
     def _on_open_register(self) -> None:
-        """Mở giao diện đăng ký khuôn mặt (register_gui.py) trong cửa sổ riêng."""
+        """Mở giao diện đăng ký khuôn mặt (register_gui.py hoặc DangKyKhuonMat.exe) ở cửa sổ riêng."""
         self.root.focus_set()
         if self._register_proc is not None and self._register_proc.poll() is None:
             self._log("Giao diện đăng ký khuôn mặt đang mở sẵn (đợi vài giây để model khởi động).")
             self._announce("Giao diện đăng ký đang mở — xem cửa sổ 'Đăng ký khuôn mặt'")
             return
-        cmd = [sys.executable, "-X", "utf8", str(PROJECT_ROOT / "scripts" / "register_gui.py"),
-               "--db", str(self.db_path), "--camera", str(self.args.camera)]
-        if self.args.flip:
-            cmd.append("--flip")
+        cmd = build_register_command(self.db_path, self.args.camera, bool(self.args.flip),
+                                     frozen=bool(getattr(sys, "frozen", False)),
+                                     exe_path=sys.executable)
+        if not cmd:
+            self._log("Không tìm thấy DangKyKhuonMat.exe cạnh ứng dụng — hãy đặt 2 file .exe cùng thư mục.",
+                      print_too=True)
+            self._announce("Thiếu DangKyKhuonMat.exe cạnh ứng dụng")
+            return
         try:
-            self._register_proc = subprocess.Popen(cmd, cwd=str(PROJECT_ROOT))
+            self._register_proc = subprocess.Popen(cmd)
         except Exception as exc:  # pragma: no cover - hiếm khi xảy ra
             self._log(f"Không mở được giao diện đăng ký: {exc}", print_too=True)
             return

@@ -54,6 +54,58 @@ python -m venv .venv
 - Các thư mục `data/`, `models/`, `outputs/` tự sinh khi chạy và **không nằm trong repo**.
 - Windows: luôn chạy kèm `-X utf8` (hoặc đặt `PYTHONUTF8=1`) để tiếng Việt hiển thị đúng.
 
+## 📦 Đóng gói thành ứng dụng `.exe` (dùng hằng ngày không cần gọi Python)
+
+Muốn dùng như một ứng dụng bình thường (**nháy đôi là chạy**, không mở Terminal, máy dùng không cần cài Python):
+tại thư mục gốc repo chạy **một lần**:
+
+```powershell
+.\build_app.ps1
+```
+
+Script tự cài PyInstaller (nếu thiếu), đóng gói 2 giao diện rồi gom vào thư mục **`dist\FaceAttendanceApp\`**
+(kèm file nén `dist\FaceAttendanceApp.zip` để chép sang máy khác):
+
+| File trong `dist\FaceAttendanceApp\` | Vai trò |
+|---|---|
+| `ChamCongKhuonMat.exe` | Giao diện chấm công nút bấm (~155 MB) — nháy đôi để chạy |
+| `DangKyKhuonMat.exe` | Giao diện đăng ký khuôn mặt (~155 MB) — cũng tự mở khi bấm **🖊️ Đăng ký khuôn mặt** trong app chấm công |
+| `models\models\buffalo_l\` | 2 file model cần thiết (`det_10g.onnx`, `w600k_r50.onnx` ~182 MB) để chạy offline |
+| `configs\default.yaml` | Cấu hình (giờ làm, ngưỡng, âm thanh…) — sửa trực tiếp nếu muốn |
+| `outputs\`, `data\` | Tự sinh cạnh file `.exe`: DB khuôn mặt, báo cáo CSV/Excel, ảnh enroll… |
+
+**Cách dùng hằng ngày (không gõ lệnh):**
+
+1. Mở thư mục `dist\FaceAttendanceApp\` → nháy đôi **`ChamCongKhuonMat.exe`**
+   (có thể chuột phải → *Send to → Desktop (create shortcut)* để đưa biểu tượng ra màn hình chính).
+2. Cần thêm người mới? Bấm **🖊️ Đăng ký khuôn mặt** (tự mở `DangKyKhuonMat.exe`) → đăng ký xong bấm **🔄 Nạp lại DB**.
+3. Chép cả thư mục `FaceAttendanceApp` (hoặc file `FaceAttendanceApp.zip`) sang máy khác là chạy — **máy đó không cần cài Python**.
+
+**Lưu ý:**
+
+- Cần Windows 10/11 64-bit; lần build đầu cần Internet để tải PyInstaller (model đã có trong `models\` thì không cần mạng).
+- Nếu xoá thư mục `models\` trong app, lần chạy đầu app tự tải model `buffalo_l` (~282 MB) về cạnh file `.exe`.
+- Muốn đổi cấu hình / giờ làm / ngưỡng / âm thanh: sửa `configs\default.yaml` **cạnh file `.exe`** (không cần build lại).
+- Bản `.exe` chỉ là "vỏ" đóng gói mã nguồn + thư viện (PyInstaller onefile); dữ liệu khuôn mặt và báo cáo vẫn nằm trên máy bạn ở `outputs\`, `data\` cạnh app, không gửi đi đâu.
+- Sửa code xong muốn cập nhật app: chạy lại `.\build_app.ps1` (thêm `-SkipInstall` nếu đã cài PyInstaller).
+
+<details>
+<summary>Lệnh thủ công (nếu không dùng <code>build_app.ps1</code>)</summary>
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --paths . ^
+    --collect-all insightface --collect-all onnxruntime --collect-all cv2 ^
+    --hidden-import PIL._tkinter_finder --hidden-import yaml --add-data "configs;configs" ^
+    --name ChamCongKhuonMat scripts\attendance_gui.py
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --paths . ^
+    --collect-all insightface --collect-all onnxruntime --collect-all cv2 ^
+    --hidden-import PIL._tkinter_finder --hidden-import yaml --add-data "configs;configs" ^
+    --name DangKyKhuonMat scripts\register_gui.py
+# Sau đó chép 2 file .exe + configs\ + models\models\buffalo_l\{det_10g,w600k_r50}.onnx vào cùng 1 thư mục
+```
+</details>
+
 ## 🔍 Công nghệ và cơ chế hoạt động
 
 | Thành phần | Công cụ | Vai trò |
@@ -71,6 +123,7 @@ python -m venv .venv
 
 ```
 face-attendance-system/
+├── build_app.ps1                 # đóng gói 2 giao diện thành .exe (dist\FaceAttendanceApp\)
 ├── configs/default.yaml          # ngưỡng cosine, chất lượng, giờ làm 09:00–17:00, khung auto 07:00–09:00, tham số realtime…
 ├── src/
 │   ├── conditions.py             # 5 điều kiện chụp giả lập + CLAHE/gamma/tăng sáng + đo nét
@@ -93,7 +146,7 @@ face-attendance-system/
 │   ├── download_lfw.py / prepare_lfw.py      # tải LFW + tạo danh sách chia dữ liệu
 │   └── run_lfw_experiment.py / run_solutions_experiment.py / make_figures.py
 ├── docs/me01/                    # kết quả thử nghiệm thêm khuôn mặt thành viên (báo cáo + CSV)
-├── tests/                        # 126 kiểm thử đơn vị (7 file, chạy ~2 giây)
+├── tests/                        # 129 kiểm thử đơn vị (7 file, chạy ~2 giây)
 ├── requirements.txt
 └── README.md
 ```
@@ -273,12 +326,12 @@ accuracy 0.934–0.994 và AUC 0.972–0.996 tùy điều kiện; pipeline tổn
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-**126 test** (~2 giây, không cần camera/model):
+**129 test** (~2 giây, không cần camera/model):
 `test_core` (25: nghiệp vụ chấm công, vào/ra, về sớm, khung auto, cấu hình) ·
 `test_realtime` (30: tracking/cache/vote/camera thread) ·
 `test_evaluate_new_member` (14) · `test_overlay_and_checkin` (16) ·
 `test_enrollment` (19: chất lượng ảnh đăng ký, loại outlier, cảnh báo trùng) ·
-`test_gui_keys` (13: phím tắt SPACE/A/Q, nút mở đăng ký khuôn mặt chống mở trùng & nạp lại DB) ·
+`test_gui_keys` (16: phím tắt SPACE/A/Q, nút đăng ký chống mở trùng, nạp lại DB, lệnh mở app khi đóng gói .exe) ·
 `test_notify` (9: quy tắc kêu “ting”/im lặng, chuông Windows, sự kiện mới).
 
 ## 🔐 Đạo đức & dữ liệu cá nhân

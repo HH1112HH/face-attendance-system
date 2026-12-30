@@ -17,3 +17,7 @@ outputs/
 .vscode/
 .idea/
 .env
+# Bản đóng gói .exe (PyInstaller)
+build/
+dist/
+*.spec

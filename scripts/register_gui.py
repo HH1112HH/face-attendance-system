@@ -462,7 +462,7 @@ class RegisterApp:
                 "Thay ảnh đã chụp?", "Thay bộ ảnh đang chụp bằng ảnh nạp từ thư mục?"):
             return
         folder = filedialog.askdirectory(title="Chọn thư mục ảnh chân dung",
-                                         initialdir=str(PROJECT_ROOT))
+                                         initialdir=str(self.cfg["_paths"]["root"]))
         if not folder:
             return
         files = sorted([p for p in Path(folder).iterdir() if p.suffix.lower() in IMG_EXTS])

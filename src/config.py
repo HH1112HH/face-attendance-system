@@ -2,13 +2,27 @@
 from __future__ import annotations
 
 import copy
+import sys
 from pathlib import Path
 from typing import Any, Dict
 
 import yaml
 
-# Thư mục gốc `he_thong_cham_cong/`
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+def _project_root() -> Path:
+    """Thư mục gốc dữ liệu.
+
+    - Chạy từ mã nguồn: thư mục `he_thong_cham_cong/`.
+    - Chạy từ ứng dụng đã đóng gói (PyInstaller, `sys.frozen`): thư mục chứa file .exe
+      (configs/, models/, data/, outputs/ nằm cạnh .exe).
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[1]
+
+
+# Thư mục gốc dữ liệu (`he_thong_cham_cong/` khi chạy mã nguồn; thư mục chứa .exe khi đóng gói)
+PROJECT_ROOT = _project_root()
 
 DEFAULTS: Dict[str, Any] = {
     "model": {
@@ -63,7 +77,16 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
 
 def load_config(path: str | Path | None = None) -> Dict[str, Any]:
     """Đọc file YAML (mặc định `configs/default.yaml`) và gộp với giá trị mặc định."""
-    cfg_path = Path(path) if path else PROJECT_ROOT / "configs" / "default.yaml"
+    if path:
+        cfg_path = Path(path)
+    else:
+        cfg_path = PROJECT_ROOT / "configs" / "default.yaml"
+        if not cfg_path.exists() and getattr(sys, "frozen", False):
+            # Bản đóng gói: dùng config đi kèm trong gói (_MEIPASS); người dùng vẫn có thể đặt
+            # configs/default.yaml cạnh file .exe để ghi đè.
+            bundled = Path(getattr(sys, "_MEIPASS", "")) / "configs" / "default.yaml"
+            if bundled.exists():
+                cfg_path = bundled
     data: Dict[str, Any] = {}
     if cfg_path.exists():
         with open(cfg_path, "r", encoding="utf-8") as f:

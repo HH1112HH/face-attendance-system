@@ -205,5 +205,38 @@ class TestAttendanceGuiRegisterIntegration(unittest.TestCase):
             self.assertTrue(any("Không tìm thấy DB" in t for t in calls["log"]))
 
 
+class TestBuildRegisterCommand(unittest.TestCase):
+    """Lệnh mở giao diện đăng ký: Python khi chạy mã nguồn, exe đi kèm khi đã đóng gói."""
+
+    def test_source_mode_uses_python_script(self):
+        cmd = ag.build_register_command(Path("db.npz"), 1, flip=True, frozen=False,
+                                        project_root=PROJECT_ROOT)
+        self.assertEqual(cmd[0], sys.executable)
+        self.assertIn(str(PROJECT_ROOT / "scripts" / "register_gui.py"), cmd)
+        self.assertEqual(cmd[cmd.index("--camera") + 1], "1")
+        self.assertIn("--flip", cmd)
+
+    def test_frozen_mode_uses_sibling_exe(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            fake_exe = base / "ChamCongKhuonMat.exe"
+            fake_exe.write_bytes(b"")
+            (base / "DangKyKhuonMat.exe").write_bytes(b"")
+            db = base / "outputs" / "db" / "face_db.npz"
+            cmd = ag.build_register_command(db, 0, frozen=True, exe_path=str(fake_exe))
+            self.assertEqual(Path(cmd[0]).name, "DangKyKhuonMat.exe")
+            self.assertEqual(Path(cmd[0]).resolve(), (base / "DangKyKhuonMat.exe").resolve())
+            self.assertEqual(Path(cmd[cmd.index("--db") + 1]), db)
+            self.assertNotIn("--flip", cmd)
+            cmd2 = ag.build_register_command("x.npz", 2, flip=True, frozen=True, exe_path=str(fake_exe))
+            self.assertIn("--flip", cmd2)
+
+    def test_frozen_mode_missing_exe_returns_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            cmd = ag.build_register_command("x.npz", 0, frozen=True,
+                                            exe_path=str(Path(td) / "ChamCongKhuonMat.exe"))
+            self.assertEqual(cmd, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
