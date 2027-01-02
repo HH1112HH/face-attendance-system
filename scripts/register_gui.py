@@ -1,20 +1,19 @@
-"""Giao diện đăng ký khuôn mặt (Tkinter) — chụp webcam hoặc nạp ảnh từ thư mục.
+"""Giao diện đăng ký khuôn mặt (Tkinter) — một phần của ứng dụng hợp nhất `scripts/app_gui.py`.
 
 - Kiểm tra chất lượng từng ảnh (điểm tin cậy, cỡ mặt, đủ nét, đủ sáng) trước khi nhận vào bộ ảnh.
 - Chụp 3–5 ảnh đúng "điều kiện chấm công" (cùng camera, 0.5–0.8 m, đủ sáng, chính diện) — không cần
   trộn ảnh tối/mờ/xa để giữ template ổn định.
 - Khi bấm ✍️ Đăng ký: tự loại tối đa 1 ảnh outlier, lưu template vào DB, cảnh báo nếu trùng khuôn mặt
   với người đã có trong DB; lưu ảnh enroll vào data/nhom_photos/<id>/enroll/ (local, không đưa lên git).
+- Dùng CHUNG model, camera và DB với tab Chấm công trong cùng cửa sổ ứng dụng (`app_gui.py`);
+  đăng ký/xóa người xong tab Chấm công tự cập nhật DB, không cần mở app riêng.
 
-Ví dụ:
-  .venv\\Scripts\\python.exe -X utf8 scripts\\register_gui.py
-  .venv\\Scripts\\python.exe -X utf8 scripts\\register_gui.py --db outputs\\db\\face_db.npz
-Phím: SPACE = chụp ảnh (khi không đang gõ chữ), Q = thoát. Bấm chuột ra ngoài 2 ô nhập
+Chạy trực tiếp: `.venv\\Scripts\\python.exe -X utf8 scripts\\register_gui.py` (mở sẵn tab Đăng ký).
+Phím (khi đang ở tab Đăng ký): SPACE = chụp ảnh (khi không đang gõ chữ). Bấm chuột ra ngoài 2 ô nhập
 (Mã NV, Họ tên) sẽ thoát chế độ nhập liệu để SPACE chụp ảnh ngay; hoặc bấm nút 📷 Chụp ảnh.
 """
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 import time
@@ -33,17 +32,12 @@ import tkinter as tk  # noqa: E402
 from tkinter import filedialog, messagebox, ttk  # noqa: E402
 from PIL import Image, ImageTk  # noqa: E402
 
-from scripts.attendance_webcam import open_camera, resolve_mirror  # noqa: E402
 from src import conditions as C  # noqa: E402
-from src.assets import load_logo_rgba, set_window_icon  # noqa: E402
-from src.config import load_config  # noqa: E402
 from src.database import FaceDatabase  # noqa: E402
 from src.enrollment import (QualityReport, assess_enroll_frame,  # noqa: E402
                             get_enrollment_cfg, pick_template, warn_duplicates)
-from src.face_engine import FaceEngine  # noqa: E402
-from src.notify import chime_enabled, play_chime  # noqa: E402
+from src.notify import play_chime  # noqa: E402
 from src.overlay import to_ascii  # noqa: E402
-from src.realtime import LatestFrameCamera  # noqa: E402
 
 # Màu giao diện (thống nhất với attendance_gui.py)
 BG = "#f4f6fb"
@@ -66,40 +60,26 @@ THUMB_W, THUMB_H = 94, 70
 
 
 class RegisterApp:
-    def __init__(self, args: argparse.Namespace) -> None:
-        self.args = args
-        self.cfg = load_config(args.config)
+    """Tab Đăng ký khuôn mặt trong ứng dụng hợp nhất (dùng chung engine + camera + DB)."""
+
+    def __init__(self, app, parent) -> None:
+        self.app = app
+        self.args = app.args
+        self.root = app.root                   # cửa sổ Tk dùng chung của ứng dụng
+        self.cfg = app.cfg
         self.e_cfg = get_enrollment_cfg(self.cfg)
-        self.chime_on = chime_enabled(self.cfg)
-        self.target_count = max(int(args.count if args.count else self.e_cfg["target_count"]), 1)
+        self.chime_on = app.chime_on
+        self.target_count = max(int(getattr(self.args, "count", None) or self.e_cfg["target_count"]), 1)
         self.min_count = max(1, min(int(self.e_cfg["min_count"]), self.target_count))
-        self.countdown_sec = max(0.0, float(args.countdown))
-        self.db_path = (Path(args.db) if args.db
-                        else self.cfg["_paths"]["outputs"] / "db" / "face_db.npz")
-        self.db = FaceDatabase.load(self.db_path) if self.db_path.exists() else FaceDatabase()
+        self.countdown_sec = max(0.0, float(getattr(self.args, "countdown", 2.0)))
+        self.db_path = Path(app.db_path)
+        self.db = app.db
         self.preview_det_size = int((self.cfg.get("realtime") or {}).get("det_size", 320))
 
-        # --- model + camera ---
-        rt_cfg = self.cfg.get("realtime", {}) or {}
-        onnx_threads = int(args.threads if args.threads is not None
-                           else rt_cfg.get("onnx_threads", 6))
-        cv2.setNumThreads(max(1, int(rt_cfg.get("cv_threads", 2))))
-        print("Đang khởi động model SCRFD + ArcFace ...", flush=True)
-        self.engine = FaceEngine(model_name=self.cfg["model"]["name"],
-                                 root=self.cfg["_paths"]["models"],
-                                 det_size=self.cfg["model"]["det_size"],
-                                 providers=self.cfg["model"]["providers"],
-                                 allowed_modules=self.cfg["model"]["allowed_modules"],
-                                 intra_op_threads=onnx_threads)
-        self.engine.warmup(sorted({self.preview_det_size, int(self.engine.det_size[0])}))
-        cap = open_camera(args.camera)
-        if cap is None:
-            raise RuntimeError("Không mở được webcam. Kiểm tra kết nối / quyền truy cập camera.")
-        self.cap = cap
-        # Lật gương camera theo config realtime.mirror / cờ --flip, --no-flip (mặc định BẬT)
-        self.mirror = resolve_mirror(args, self.cfg)
-        self.cam = LatestFrameCamera(cap, mirror=self.mirror)
-        self.cam.start()
+        # --- model + camera dùng chung với tab Chấm công ---
+        self.engine = app.engine
+        self.cam = app.cam
+        self.mirror = bool(self.cam.mirror)
 
         # --- trạng thái ---
         self.last_seq = -1
@@ -115,50 +95,33 @@ class RegisterApp:
         self._photo: Optional[ImageTk.PhotoImage] = None
         self._thumbs: List[Optional[ImageTk.PhotoImage]] = [None] * self.target_count
         self._running = True
+        self._active = False
+        self._last_tick = 0.0
+        self._cam_fail_logged = False
         self._frames = 0
 
-        self._build_ui()
+        self._build_ui(parent)
         self._refresh_people()
         self._refresh_capture_state()
-        self.root.after(33, self._tick)
 
     # ------------------------------------------------------------- UI ------
-    def _build_ui(self) -> None:
-        self.root = tk.Tk()
-        self.root.title("Đăng ký khuôn mặt — SCRFD + ArcFace (GUI)")
-        self.root.geometry("1340x830")
-        self.root.configure(bg=BG)
-        self.root.protocol("WM_DELETE_WINDOW", self._on_quit)
-        self._icon_photo = set_window_icon(self.root)       # logo ở thanh tiêu đề / taskbar
-
+    def _build_ui(self, parent) -> None:
+        self.container = parent
         # --- video (trái) ---
-        left = tk.Frame(self.root, bg=BG_VIDEO, padx=10, pady=10)
+        left = tk.Frame(parent, bg=BG_VIDEO, padx=10, pady=10)
         left.pack(side="left", fill="both", expand=True)
         self.video_lbl = tk.Label(left, bg=BG_VIDEO, text="Đang mở camera...", fg="#ffffff",
                                   font=("Segoe UI", 13))
         self.video_lbl.pack(expand=True)
 
         # --- bảng điều khiển (phải) ---
-        right = tk.Frame(self.root, bg=BG, width=560, padx=16, pady=12)
+        right = tk.Frame(parent, bg=BG, width=560, padx=16, pady=12)
         right.pack(side="right", fill="y")
         right.pack_propagate(False)
 
-        # Đầu bảng điều khiển: logo ứng dụng + tiêu đề
-        header = tk.Frame(right, bg=BG)
-        header.pack(fill="x", pady=(0, 6))
-        self._logo_photo = None
-        _logo = load_logo_rgba(56)
-        if _logo is not None:
-            self._logo_photo = ImageTk.PhotoImage(_logo)
-            tk.Label(header, image=self._logo_photo, bg=BG).pack(side="left", padx=(0, 12))
-        head_txt = tk.Frame(header, bg=BG)
-        head_txt.pack(side="left", fill="x", expand=True)
-        tk.Label(head_txt, text="ĐĂNG KÝ KHUÔN MẶT", bg=BG, fg=TEXT,
-                 font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        tk.Label(head_txt, text="SCRFD + ArcFace — 5 ảnh đủ sáng, chính diện, đúng điều kiện chấm công",
-                 bg=BG, fg=MUTED, font=("Segoe UI", 10), wraplength=440, justify="left").pack(anchor="w")
-
         # thông tin người đăng ký
+        tk.Label(right, text="THÔNG TIN NGƯỜI ĐĂNG KÝ", bg=BG, fg=MUTED,
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 2))
         form = tk.Frame(right, bg=BG)
         form.pack(fill="x", pady=(0, 6))
         tk.Label(form, text="Mã NV:", bg=BG, fg=TEXT, font=("Segoe UI", 10, "bold")).grid(
@@ -271,12 +234,10 @@ class RegisterApp:
                  bg=BG, fg=MUTED, font=("Segoe UI", 8), wraplength=520, justify="left").pack(
             anchor="w", pady=(4, 0))
 
-        # phím tắt SPACE: luôn là Chụp ảnh, trừ khi đang gõ trong ô nhập.
-        # Bấm chuột ra bất kì đâu ngoài 2 ô nhập (Mã NV, Họ tên) sẽ thoát chế độ nhập liệu
-        # để SPACE dùng được ngay (kể cả khi vừa gõ xong mà chưa bấm Enter/Tab).
-        self.root.bind("<KeyPress-space>", self._on_key)
-        self.root.bind("<ButtonPress-1>", self._on_global_click, add="+")
-        self._bind_space_widgets(self.root)
+        # Phím SPACE & bấm chuột ra ngoài 2 ô nhập (Mã NV, Họ tên) do cửa sổ ứng dụng hợp nhất
+        # (`app_gui.py`) điều phối khi tab này đang hiển thị; ở đây gắn SPACE cho các nút/khung
+        # con để phím luôn có tác dụng dù widget nào đang giữ focus (trừ ô nhập để còn gõ chữ).
+        self._bind_space_widgets(parent)
 
         self.lbl_db.configure(text=self._short_db_path())
         self._log(f"DB: {self.db_path} — hiện có {len(self.db)} người. DB mới sẽ được tạo khi lưu."
@@ -285,7 +246,6 @@ class RegisterApp:
         self._log(f"Quy tắc ảnh đăng ký: det ≥ {self.e_cfg['min_det_score']}, mặt ≥ {self.e_cfg['min_face_px']:.0f} px, "
                   f"nét ≥ {self.e_cfg['min_sharpness']:.0f}, sáng ≥ {self.e_cfg['min_brightness']:.0f}; "
                   f"chụp {self.min_count}–{self.target_count} ảnh đủ sáng, chính diện, KHÔNG cần trộn ảnh tối/mờ.")
-        self.root.after(200, self.root.focus_force)
 
     def _short_db_path(self) -> str:
         try:
@@ -413,15 +373,36 @@ class RegisterApp:
         self.video_lbl.configure(image=self._photo)
 
     # ------------------------------------------------------- vòng lặp -----
+    def on_show(self) -> None:
+        """Ứng dụng gọi khi chuyển sang tab Đăng ký: đồng bộ DB và nhận khung hình mới nhất."""
+        self._active = True
+        if self.app.db is not None and self.db is not self.app.db:
+            self.db = self.app.db
+            self.db_path = Path(self.app.db_path)
+            self._refresh_people()
+        self.last_seq = -1
+        self._last_tick = 0.0
+        self._cam_fail_logged = False
+        self.root.focus_set()
+
+    def on_hide(self) -> None:
+        """Rời tab Đăng ký: huỷ đếm ngược đang chờ (giữ bộ ảnh đã chụp nếu có)."""
+        self._active = False
+        self.countdown_until = None
+
     def _tick(self) -> None:
-        if not self._running:
+        """Một bước cập nhật giao diện (ứng dụng gọi ~15 ms/lần; tự giới hạn ~30 khung/giây)."""
+        if not self._running or not self._active:
             return
-        item = self.cam.latest(after_seq=self.last_seq, timeout=0.2)
+        now = time.time()
+        if now - self._last_tick < 0.033:
+            return
+        self._last_tick = now
+        item = self.cam.latest(after_seq=self.last_seq, timeout=0)
         if item is not None:
             self.last_seq, frame, _ts = item
             self._frames += 1
             self.frame = frame
-            now = time.time()
             if now - self.last_preview >= 0.04:
                 dets = self.engine.detect(frame, det_size=(self.preview_det_size, self.preview_det_size))
                 self.preview_face = dets[0] if dets else None
@@ -436,15 +417,10 @@ class RegisterApp:
             if self.countdown_until is not None and now >= self.countdown_until:
                 self.countdown_until = None
                 self._do_capture(frame)
-            self._update_video(frame, now)
-            if self.args.max_seconds > 0 and (now - self.t_start) >= self.args.max_seconds:
-                self.root.after(0, self._on_quit)
-                return
-        elif self.cam.failed:
-            self._log("Camera đã ngừng truyền khung hình — đang đóng.")
-            self.root.after(0, self._on_quit)
-            return
-        self.root.after(33, self._tick)
+            self._update_video(frame, time.time())
+        elif self.cam.failed and not self._cam_fail_logged:
+            self._cam_fail_logged = True
+            self._log("Camera đã ngừng truyền khung hình — vẫn có thể nạp ảnh từ thư mục.")
 
     # ------------------------------------------------------- hành động ----
     def _on_key(self, event=None) -> Optional[str]:
@@ -618,6 +594,9 @@ class RegisterApp:
         chimed = bool(self.chime_on and play_chime())   # ting khi đăng ký thành công
         self._log(msg + (" 🔔" if chimed else ""), print_too=True)
         self._log(f"Đã lưu DB: {self.db_path} và {len(photos)} ảnh vào {out_dir}")
+        # Báo cho ứng dụng hợp nhất: tab Chấm công dùng chung DB -> tự cập nhật danh sách
+        # người (và khởi tạo nhận diện nếu đây là người đầu tiên trong DB).
+        self.app.on_db_changed(self.db_path, self.db, source="register")
         self.captured.clear()
         self._refresh_capture_state()
         self._refresh_people()
@@ -636,6 +615,7 @@ class RegisterApp:
             return
         if self.db.remove_person(pid):
             self.db.save(self.db_path)
+            self.app.on_db_changed(self.db_path, self.db, source="register")
             self._log(f"Đã xóa {pid} - {name} khỏi DB.", print_too=True)
             self._announce(f"Đã xóa {pid}")
             self._refresh_people()
@@ -651,48 +631,24 @@ class RegisterApp:
             return
         self.db_path = Path(chosen)
         self.db = FaceDatabase.load(self.db_path) if self.db_path.exists() else FaceDatabase()
+        # Đổi DB dùng chung cho cả ứng dụng (tab Chấm công cũng chuyển sang DB này).
+        self.app.on_db_changed(self.db_path, self.db, source="register")
         self._log(f"Đổi DB -> {self.db_path} ({len(self.db)} người)")
         self._refresh_people()
 
     def _on_quit(self, event=None) -> None:
-        if not self._running:
+        self.root.focus_set()
+        app = getattr(self, "app", None)
+        if app is not None:
+            app.quit()
             return
         self._running = False
-        self.cam.stop()
-        self.cap.release()
-        print(f"Đóng giao diện đăng ký: {self._frames} khung hình | DB: {self.db_path} ({len(self.db)} người)",
-              flush=True)
-        self.root.destroy()
-
-
-def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Đăng ký khuôn mặt — giao diện nút bấm (Tkinter)")
-    ap.add_argument("--db", type=str, default=None, help="File DB .npz (mặc định outputs/db/face_db.npz)")
-    ap.add_argument("--config", type=str, default=None)
-    ap.add_argument("--camera", type=int, default=0)
-    ap.add_argument("--flip", action=argparse.BooleanOptionalAction, default=None,
-                    help="Lật ngang ảnh camera như gương (mặc định theo config realtime.mirror: BẬT; "
-                         "dùng --no-flip để tắt)")
-    ap.add_argument("--count", type=int, default=None, help="Số ảnh cần chụp (mặc định theo config: 5)")
-    ap.add_argument("--countdown", type=float, default=2.0, help="Giây đếm ngược trước khi chụp")
-    ap.add_argument("--threads", type=int, default=None, help="Số luồng CPU cho ONNX Runtime")
-    ap.add_argument("--max-seconds", type=float, default=0.0, help="Tự thoát sau N giây (0 = không giới hạn)")
-    return ap
-
-
-def run_register_gui(args: argparse.Namespace) -> int:
-    try:
-        app = RegisterApp(args)
-    except Exception as exc:
-        print(f"Không khởi động được giao diện đăng ký: {exc}", flush=True)
-        return 1
-    app.root.mainloop()
-    return 0
 
 
 def main() -> None:
-    args = build_parser().parse_args()
-    sys.exit(run_register_gui(args))
+    """Chạy trực tiếp `scripts\\register_gui.py` -> mở ứng dụng hợp nhất, sẵn ở tab Đăng ký."""
+    from scripts.app_gui import main as app_main
+    app_main(["--tab", "register"])
 
 
 if __name__ == "__main__":

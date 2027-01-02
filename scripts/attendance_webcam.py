@@ -100,11 +100,50 @@ def resolve_mirror(args, cfg) -> bool:
     return bool(flip)
 
 
+def build_attendance_runtime(args, cfg, engine, db):
+    """Dựng (realtime, session, system, rt_kwargs) từ config + engine + DB đã nạp sẵn.
+
+    Dùng chung cho `build_pipeline` (chế độ cửa sổ OpenCV) và ứng dụng GUI hợp nhất
+    (`scripts/app_gui.py`): ở GUI, engine + camera được tạo 1 lần rồi dùng chung cho cả
+    tab Chấm công lẫn tab Đăng ký khuôn mặt.
+    """
+    tcfg = cfg["thresholds"]
+    rt_cfg = cfg.get("realtime", {}) or {}
+    det_size = int(args.det_size if getattr(args, "det_size", None) is not None
+                   else rt_cfg.get("det_size", 320))
+    det_size_far = max(det_size, int(rt_cfg.get("det_size_far", 640)))
+    system = AttendanceSystem(
+        engine, db,
+        threshold=args.threshold if getattr(args, "threshold", None) is not None else tcfg["cosine"],
+        min_det_score=tcfg["min_det_score"], min_face_px=tcfg["min_face_px"],
+        blur_threshold=tcfg["blur_laplacian"], dark_threshold=tcfg.get("dark_brightness", 0.0),
+        auto_brighten=True, enhance_gamma=tcfg.get("enhance_gamma", 2.2))
+    rt_kwargs = build_realtime_params(
+        rt_cfg, det_size=det_size, det_size_far=det_size_far,
+        det_interval=getattr(args, "det_interval", None),
+        rec_interval=getattr(args, "rec_interval", None),
+        vote_frames=1 if getattr(args, "no_vote", False) else getattr(args, "vote_frames", None))
+    # Khung hướng dẫn (ROI): mục `roi` trong config; --no-roi để tắt khi cần so sánh
+    roi_cfg = dict(cfg.get("roi", {}) or {})
+    if getattr(args, "no_roi", False):
+        roi_cfg["enabled"] = False
+    realtime = build_realtime(system, rt_cfg, roi=roi_cfg, **rt_kwargs)
+
+    a = cfg["attendance"]
+    cooldown = 0 if getattr(args, "time", None) else int(a["cooldown_seconds"])
+    session = AttendanceSession(session_date=args.date, employees=db.info(),
+                                work_start=a["work_start"], late_after=a["late_after"],
+                                cooldown_seconds=cooldown, session_name=args.session_name,
+                                leave_at=a.get("leave_at", "17:00"),
+                                leave_grace=a.get("leave_grace", "16:55"),
+                                early_leave_note=a.get("early_leave_note", DEFAULT_EARLY_LEAVE_NOTE))
+    return realtime, session, system, rt_kwargs
+
+
 def build_pipeline(args):
     """Nạp cấu hình, DB, model và trả (realtime, session, system, cfg, rt_kwargs)."""
     cfg = load_config(args.config)
     args.flip = resolve_mirror(args, cfg)          # chốt chế độ gương camera cho cả GUI/cửa sổ
-    tcfg = cfg["thresholds"]
     rt_cfg = cfg.get("realtime", {}) or {}
     det_size = int(args.det_size if args.det_size is not None else rt_cfg.get("det_size", 320))
     det_size_far = max(det_size, int(rt_cfg.get("det_size_far", 640)))
@@ -125,30 +164,7 @@ def build_pipeline(args):
                         allowed_modules=cfg["model"]["allowed_modules"],
                         intra_op_threads=onnx_threads)
     engine.warmup(sorted({det_size, det_size_far}))
-    system = AttendanceSystem(
-        engine, db,
-        threshold=args.threshold if args.threshold is not None else tcfg["cosine"],
-        min_det_score=tcfg["min_det_score"], min_face_px=tcfg["min_face_px"],
-        blur_threshold=tcfg["blur_laplacian"], dark_threshold=tcfg.get("dark_brightness", 0.0),
-        auto_brighten=True, enhance_gamma=tcfg.get("enhance_gamma", 2.2))
-    rt_kwargs = build_realtime_params(
-        rt_cfg, det_size=det_size, det_size_far=det_size_far,
-        det_interval=args.det_interval, rec_interval=args.rec_interval,
-        vote_frames=1 if args.no_vote else args.vote_frames)
-    # Khung hướng dẫn (ROI): mục `roi` trong config; --no-roi để tắt khi cần so sánh
-    roi_cfg = dict(cfg.get("roi", {}) or {})
-    if getattr(args, "no_roi", False):
-        roi_cfg["enabled"] = False
-    realtime = build_realtime(system, rt_cfg, roi=roi_cfg, **rt_kwargs)
-
-    a = cfg["attendance"]
-    cooldown = 0 if args.time else int(a["cooldown_seconds"])
-    session = AttendanceSession(session_date=args.date, employees=db.info(),
-                                work_start=a["work_start"], late_after=a["late_after"],
-                                cooldown_seconds=cooldown, session_name=args.session_name,
-                                leave_at=a.get("leave_at", "17:00"),
-                                leave_grace=a.get("leave_grace", "16:55"),
-                                early_leave_note=a.get("early_leave_note", DEFAULT_EARLY_LEAVE_NOTE))
+    realtime, session, system, rt_kwargs = build_attendance_runtime(args, cfg, engine, db)
     return realtime, session, system, cfg, rt_kwargs
 
 

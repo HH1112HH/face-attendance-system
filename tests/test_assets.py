@@ -68,13 +68,17 @@ class TestBrandAssets(unittest.TestCase):
                                  (exe_dir / "assets" / "khac.png").resolve())
 
     def test_guis_and_build_use_logo(self):
+        # Ứng dụng hợp nhất: 1 logo trên thanh tiêu đề dùng chung + icon cửa sổ/taskbar + icon .exe
+        app = (PROJECT_ROOT / "scripts" / "app_gui.py").read_text(encoding="utf-8")
+        build = (PROJECT_ROOT / "build_app.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("set_window_icon(self.root)", app)
+        self.assertIn("load_logo_rgba(42)", app)
+        self.assertIn("APP_TITLE", app)
+        # 2 tab con không tự dựng header logo riêng để không tràn chiều cao cửa sổ
         att = (PROJECT_ROOT / "scripts" / "attendance_gui.py").read_text(encoding="utf-8")
         reg = (PROJECT_ROOT / "scripts" / "register_gui.py").read_text(encoding="utf-8")
-        build = (PROJECT_ROOT / "build_app.ps1").read_text(encoding="utf-8-sig")
-        self.assertIn("set_window_icon(self.root)", att)
-        self.assertIn("load_logo_rgba(58)", att)
-        self.assertIn("set_window_icon(self.root)", reg)
-        self.assertIn("load_logo_rgba(56)", reg)
+        self.assertNotIn("load_logo_rgba", att)
+        self.assertNotIn("load_logo_rgba", reg)
         self.assertIn('logo_app.ico', build)
         self.assertIn('"--icon", $Icon', build)
         self.assertIn('"--add-data", "$AssetsDir;assets"', build)

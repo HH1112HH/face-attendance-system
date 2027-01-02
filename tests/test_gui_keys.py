@@ -1,4 +1,4 @@
-"""Kiểm thử xử lý phím tắt của 2 giao diện (không mở cửa sổ Tk thật)."""
+"""Kiểm thử phím tắt + điều phối của ứng dụng hợp nhất (không mở cửa sổ Tk thật)."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts import app_gui as ug  # noqa: E402
 from scripts import attendance_gui as ag  # noqa: E402
 from scripts import register_gui as rg  # noqa: E402
 
@@ -138,14 +139,17 @@ class TestRegisterGuiKeys(unittest.TestCase):
 
     def test_register_gui_has_visible_capture_button_and_click_binding(self):
         src = (PROJECT_ROOT / "scripts" / "register_gui.py").read_text(encoding="utf-8")
-        self.assertIn('self.root.bind("<ButtonPress-1>", self._on_global_click, add="+")', src)
+        app_src = (PROJECT_ROOT / "scripts" / "app_gui.py").read_text(encoding="utf-8")
+        # Bấm chuột ra ngoài ô nhập được điều phối ở cửa sổ dùng chung (app_gui)
+        self.assertIn('self.root.bind("<ButtonPress-1>", self._on_global_click, add="+")', app_src)
+        self.assertIn("def _on_global_click", src)
         self.assertIn('text="📷  Chụp ảnh (SPACE)"', src)
         # ô ảnh mẫu cố định kích thước pixel (không phình to làm mất nút Chụp ảnh)
         self.assertIn("grid_propagate(False)", src)
 
 
 class TestAttendanceGuiRegisterIntegration(unittest.TestCase):
-    """Nút '🖊️ Đăng ký khuôn mặt' (mở register_gui.py) và '🔄 Nạp lại DB' trong GUI chấm công."""
+    """Nút '🖊️ Đăng ký khuôn mặt' (chuyển tab trong cùng app) và '🔄 Nạp lại DB'."""
 
     def _fake_app(self, db_path):
         calls = {"log": [], "announce": [], "labels": 0, "tables": 0, "focus": 0}
@@ -161,42 +165,42 @@ class TestAttendanceGuiRegisterIntegration(unittest.TestCase):
         )
         return fake, calls
 
-    def test_open_register_launches_register_gui_process(self):
+    def test_open_register_switches_tab_in_same_app(self):
+        """Nút Đăng ký chuyển sang tab Đăng ký trong CÙNG ứng dụng (không mở tiến trình/exe thứ 2)."""
+        fake, calls = self._fake_app(Path("x.npz"))
+        shown = []
+        fake.app = types.SimpleNamespace(show_tab=lambda name: shown.append(name))
+        ag.AttendanceApp._on_open_register(fake)
+        self.assertEqual(shown, ["register"])
+        self.assertEqual(calls["focus"], 1)
+        # Không còn code mở tiến trình đăng ký riêng
+        src = (PROJECT_ROOT / "scripts" / "attendance_gui.py").read_text(encoding="utf-8")
+        app_src = (PROJECT_ROOT / "scripts" / "app_gui.py").read_text(encoding="utf-8")
+        self.assertNotIn("subprocess", src)
+        self.assertNotIn("build_register_command", src)
+        self.assertNotIn("subprocess", app_src)
+        self.assertNotIn("Popen", app_src)
+
+    def test_reload_db_notifies_shared_app(self):
+        from src.database import FaceDatabase
         with tempfile.TemporaryDirectory() as td:
             db_path = Path(td) / "face_db.npz"
-            fake, calls = self._fake_app(db_path)
-            with mock.patch.object(ag.subprocess, "Popen") as popen:
-                ag.AttendanceApp._on_open_register(fake)
-            self.assertEqual(popen.call_count, 1)
-            cmd = popen.call_args[0][0]
-            self.assertEqual(cmd[0], sys.executable)
-            self.assertIn(str(PROJECT_ROOT / "scripts" / "register_gui.py"), cmd)
-            self.assertEqual(cmd[cmd.index("--db") + 1], str(db_path))
-            self.assertEqual(cmd[cmd.index("--camera") + 1], "0")
-            self.assertNotIn("--flip", cmd)
-            self.assertTrue(any("giao diện đăng ký" in t for t in calls["log"]))
-
-    def test_open_register_does_not_spawn_twice_while_running(self):
-        fake, calls = self._fake_app(Path("x.npz"))
-        running = mock.MagicMock()
-        running.poll.return_value = None          # process đăng ký vẫn đang mở
-        fake._register_proc = running
-        with mock.patch.object(ag.subprocess, "Popen") as popen:
-            ag.AttendanceApp._on_open_register(fake)
-        popen.assert_not_called()
-        self.assertTrue(any("đang mở" in t for t in calls["log"]))
-        # process đã đóng -> bấm lại thì mở cửa sổ mới bình thường
-        running.poll.return_value = 0
-        with mock.patch.object(ag.subprocess, "Popen") as popen:
-            ag.AttendanceApp._on_open_register(fake)
-        self.assertEqual(popen.call_count, 1)
-
-    def test_open_register_passes_flip(self):
-        fake, _calls = self._fake_app(Path("x.npz"))
-        fake.args.flip = True
-        with mock.patch.object(ag.subprocess, "Popen") as popen:
-            ag.AttendanceApp._on_open_register(fake)
-        self.assertIn("--flip", popen.call_args[0][0])
+            db = FaceDatabase()
+            db.add_person("P1", "An", [np.ones(512, dtype=np.float32)])
+            db.save(db_path)
+            fake, _calls = self._fake_app(db_path)
+            fake.ready = True
+            old_db = FaceDatabase()
+            fake.realtime = types.SimpleNamespace(system=types.SimpleNamespace(db=old_db))
+            fake.system = fake.realtime.system
+            fake.session = types.SimpleNamespace(employees=[])
+            changed = []
+            fake.app = types.SimpleNamespace(on_db_changed=lambda p, d, source=None: changed.append(
+                (Path(p), d, source)))
+            ag.AttendanceApp._on_reload_db(fake)
+            self.assertEqual(len(changed), 1)
+            self.assertEqual(changed[0][1].person_ids, ["P1"])
+            self.assertEqual(changed[0][2], "attendance")
 
     def test_reload_db_updates_system_and_employees(self):
         from src.database import FaceDatabase
@@ -230,43 +234,120 @@ class TestAttendanceGuiRegisterIntegration(unittest.TestCase):
             self.assertTrue(any("Không tìm thấy DB" in t for t in calls["log"]))
 
 
-class TestBuildRegisterCommand(unittest.TestCase):
-    """Lệnh mở giao diện đăng ký: Python khi chạy mã nguồn, exe đi kèm khi đã đóng gói."""
+class _FakeView:
+    def __init__(self, name):
+        self.name = name
+        self.events = []
 
-    def test_source_mode_uses_python_script(self):
-        cmd = ag.build_register_command(Path("db.npz"), 1, flip=True, frozen=False,
-                                        project_root=PROJECT_ROOT)
-        self.assertEqual(cmd[0], sys.executable)
-        self.assertIn(str(PROJECT_ROOT / "scripts" / "register_gui.py"), cmd)
-        self.assertEqual(cmd[cmd.index("--camera") + 1], "1")
-        self.assertIn("--flip", cmd)
+    def on_show(self):
+        self.events.append("show")
 
-    def test_frozen_mode_uses_sibling_exe(self):
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            fake_exe = base / "ChamCongKhuonMat.exe"
-            fake_exe.write_bytes(b"")
-            (base / "DangKyKhuonMat.exe").write_bytes(b"")
-            db = base / "outputs" / "db" / "face_db.npz"
-            cmd = ag.build_register_command(db, 0, frozen=True, exe_path=str(fake_exe))
-            self.assertEqual(Path(cmd[0]).name, "DangKyKhuonMat.exe")
-            self.assertEqual(Path(cmd[0]).resolve(), (base / "DangKyKhuonMat.exe").resolve())
-            self.assertEqual(Path(cmd[cmd.index("--db") + 1]), db)
-            self.assertNotIn("--flip", cmd)
-            cmd2 = ag.build_register_command("x.npz", 2, flip=True, frozen=True, exe_path=str(fake_exe))
-            self.assertIn("--flip", cmd2)
+    def on_hide(self):
+        self.events.append("hide")
 
-    def test_register_gets_explicit_mirror_flag(self):
-        cmd = ag.build_register_command("db.npz", 0, flip=False, frozen=False,
-                                        project_root=PROJECT_ROOT)
-        self.assertIn("--no-flip", cmd)          # vẫn lật gương được kể cả khi app chính tắt gương
-        self.assertNotIn("--flip", cmd)
 
-    def test_frozen_mode_missing_exe_returns_empty(self):
-        with tempfile.TemporaryDirectory() as td:
-            cmd = ag.build_register_command("x.npz", 0, frozen=True,
-                                            exe_path=str(Path(td) / "ChamCongKhuonMat.exe"))
-            self.assertEqual(cmd, [])
+class _FakeFrame:
+    def __init__(self, name):
+        self.name = name
+        self.packed = False
+
+    def pack(self, **_kw):
+        self.packed = True
+
+    def pack_forget(self):
+        self.packed = False
+
+
+class TestUnifiedApp(unittest.TestCase):
+    """Ứng dụng hợp nhất: 1 cửa sổ, 2 tab dùng chung model/camera/DB, không mở tiến trình thứ 2."""
+
+    def _fake(self, current=None):
+        app = object.__new__(ug.FaceAttendanceApp)
+        app.current = current
+        app._running = True
+        app.attendance = _FakeView("attendance")
+        app.register = _FakeView("register")
+        app.att_frame = _FakeFrame("attendance")
+        app.reg_frame = _FakeFrame("register")
+        app.tab_btns = {}
+        app.root = types.SimpleNamespace(focus_set=lambda: None)
+        app._refresh_tab_styles = lambda: None
+        return app
+
+    def test_parser_has_combined_attendance_and_register_options(self):
+        args = ug.build_parser().parse_args([])
+        self.assertEqual(args.tab, "auto")
+        self.assertIsNone(args.count)
+        self.assertAlmostEqual(args.countdown, 2.0)
+        self.assertIsNone(args.flip)
+        self.assertEqual(args.camera, 0)
+        args = ug.build_parser().parse_args(
+            ["--tab", "register", "--count", "3", "--countdown", "1.5", "--no-flip", "--db", "x.npz"])
+        self.assertEqual((args.tab, args.count, args.countdown, args.flip), ("register", 3, 1.5, False))
+        self.assertEqual(args.db, "x.npz")
+
+    def test_pick_start_tab(self):
+        self.assertEqual(ug.pick_start_tab("auto", 0), "register")       # DB rỗng -> Đăng ký trước
+        self.assertEqual(ug.pick_start_tab("attendance", 0), "register")
+        self.assertEqual(ug.pick_start_tab("auto", 2), "attendance")
+        self.assertEqual(ug.pick_start_tab("register", 2), "register")
+
+    def test_show_tab_hides_previous_and_shows_new(self):
+        app = self._fake(current="attendance")
+        app.att_frame.packed = True
+        app.show_tab("register")
+        self.assertEqual(app.current, "register")
+        self.assertEqual(app.attendance.events, ["hide"])
+        self.assertEqual(app.register.events, ["show"])
+        self.assertFalse(app.att_frame.packed)
+        self.assertTrue(app.reg_frame.packed)
+        # Bấm lại tab đang mở -> không hide/show lại
+        app.show_tab("register")
+        self.assertEqual(app.register.events, ["show"])
+        app.show_tab("attendance")
+        self.assertEqual(app.register.events, ["show", "hide"])
+        self.assertEqual(app.attendance.events, ["hide", "show"])
+
+    def test_key_dispatch_goes_to_active_tab_only(self):
+        app = self._fake(current="attendance")
+        calls = []
+        app.attendance._on_key = lambda e: calls.append(("att", getattr(e, "keysym", "")))
+        app.register._on_key = lambda e: calls.append(("reg", getattr(e, "keysym", "")))
+        ug.FaceAttendanceApp._on_key(app, ev("space"))
+        self.assertEqual(calls, [("att", "space")])
+        app.current = "register"
+        ug.FaceAttendanceApp._on_key(app, ev("space"))
+        self.assertEqual(calls[-1], ("reg", "space"))
+
+    def test_on_db_changed_syncs_both_tabs(self):
+        app = self._fake(current="register")
+        applied = []
+        refreshed = []
+        app.register.db = None
+        app.register.db_path = Path("old.npz")
+        app.register._refresh_people = lambda: refreshed.append(len(app.register.db))
+        app.attendance.apply_db = lambda p, d: applied.append((Path(p), d))
+        from src.database import FaceDatabase
+        db = FaceDatabase()
+        db.add_person("P1", "An", [np.ones(512, dtype=np.float32)])
+        ug.FaceAttendanceApp.on_db_changed(app, "new.npz", db, source="register")
+        self.assertIs(app.db, db)
+        self.assertEqual(Path(app.db_path), Path("new.npz"))
+        self.assertEqual(app.register.db_path, Path("new.npz"))
+        self.assertEqual(len(applied), 1)
+        self.assertEqual(refreshed, [])                 # tab Đăng ký tự làm mới sau khi lưu
+        ug.FaceAttendanceApp.on_db_changed(app, "other.npz", db, source="attendance")
+        self.assertEqual(refreshed, [1])
+
+    def test_one_app_two_tabs_in_source(self):
+        src = (PROJECT_ROOT / "scripts" / "app_gui.py").read_text(encoding="utf-8")
+        self.assertIn("AttendanceApp(self, self.att_frame)", src)
+        self.assertIn("RegisterApp(self, self.reg_frame)", src)
+        self.assertIn('self.root.bind("<ButtonPress-1>", self._on_global_click, add="+")', src)
+        build = (PROJECT_ROOT / "build_app.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("scripts\\app_gui.py", build)
+        self.assertNotIn("--name DangKyKhuonMat", build)
+        self.assertNotIn("scripts\\attendance_gui.py", build)
 
 
 if __name__ == "__main__":

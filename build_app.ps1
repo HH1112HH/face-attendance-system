@@ -1,6 +1,6 @@
-# Đóng gói hệ thống thành 2 ứng dụng .exe (dùng hằng ngày không cần gọi Python):
-#   ChamCongKhuonMat.exe  - giao diện chấm công (nút bấm)
-#   DangKyKhuonMat.exe    - giao diện đăng ký khuôn mặt
+﻿# Đóng gói hệ thống thành MỘT ứng dụng .exe duy nhất (dùng hằng ngày không cần gọi Python):
+#   ChamCongKhuonMat.exe  - 1 cửa sổ gồm 2 tab: Chấm công + Đăng ký khuôn mặt
+#                           (dùng chung model SCRFD+ArcFace, camera và DB)
 # Cách dùng (tại thư mục gốc repo):
 #   .\build_app.ps1                 # cài PyInstaller (nếu thiếu) + đóng gói
 #   .\build_app.ps1 -SkipInstall    # bỏ qua bước cài PyInstaller
@@ -9,6 +9,19 @@ param([switch]$SkipInstall)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
+
+# 0) Dọn bản cũ tách rời (DangKyKhuonMat.exe) để chỉ còn đúng 1 ứng dụng duy nhất
+$OldArtifacts = @(
+    (Join-Path $Root "dist\DangKyKhuonMat.exe"),
+    (Join-Path $Root "DangKyKhuonMat.spec"),
+    (Join-Path $Root "build\DangKyKhuonMat")
+)
+foreach ($old in $OldArtifacts) {
+    if (Test-Path $old) {
+        Remove-Item $old -Recurse -Force
+        Write-Host "Đã xóa bản cũ: $old"
+    }
+}
 
 # 1) Chọn Python: ưu tiên .venv cạnh repo, nếu không có thì dùng python trên PATH
 $Candidates = @(
@@ -49,27 +62,21 @@ $Common = @(
     "--add-data", "$Root\configs;configs"
 )
 
-# 3) Đóng gói 2 file .exe
-$Targets = @(
-    @{ Name = "ChamCongKhuonMat"; Entry = "scripts\attendance_gui.py" },
-    @{ Name = "DangKyKhuonMat";   Entry = "scripts\register_gui.py" }
-)
-foreach ($t in $Targets) {
-    Write-Host "`n=== Đang đóng gói $($t.Name).exe ... ==="
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    & $Py -m PyInstaller @Common --name $t.Name $t.Entry
-    $exitCode = $LASTEXITCODE
-    $ErrorActionPreference = $prevEap
-    if ($exitCode -ne 0) { throw "Đóng gói $($t.Name) thất bại" }
-}
+# 3) Đóng gói ỨNG DỤNG HỢP NHẤT (1 file .exe duy nhất: Chấm công + Đăng ký khuôn mặt)
+$Name = "ChamCongKhuonMat"
+Write-Host "`n=== Đang đóng gói $Name.exe (Chấm công + Đăng ký khuôn mặt) ... ==="
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& $Py -m PyInstaller @Common --name $Name "scripts\app_gui.py"
+$exitCode = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($exitCode -ne 0) { throw "Đóng gói $Name thất bại" }
 
 # 4) Gom thành 1 thư mục ứng dụng: dist\FaceAttendanceApp\
 $App = Join-Path $Root "dist\FaceAttendanceApp"
 if (Test-Path $App) { Remove-Item $App -Recurse -Force }
 New-Item -ItemType Directory -Force $App | Out-Null
-Copy-Item (Join-Path $Root "dist\ChamCongKhuonMat.exe") $App
-Copy-Item (Join-Path $Root "dist\DangKyKhuonMat.exe") $App
+Copy-Item (Join-Path $Root "dist\$Name.exe") $App
 Copy-Item (Join-Path $Root "configs") (Join-Path $App "configs") -Recurse
 Copy-Item $AssetsDir (Join-Path $App "assets") -Recurse
 Copy-Item (Join-Path $Root "README.md") $App
@@ -91,8 +98,17 @@ if (Test-Path $Zip) { Remove-Item $Zip -Force }
 Write-Host "`n=== Đang nén $Zip ... ==="
 Compress-Archive -Path $App -DestinationPath $Zip -CompressionLevel Optimal
 
+# 6) Dọn file trung gian để thư mục gọn: chỉ giữ dist\FaceAttendanceApp\ + FaceAttendanceApp.zip
+$Cleanup = @(
+    (Join-Path $Root "dist\$Name.exe"),
+    (Join-Path $Root "$Name.spec"),
+    (Join-Path $Root "build\$Name")
+)
+foreach ($item in $Cleanup) {
+    if (Test-Path $item) { Remove-Item $item -Recurse -Force }
+    }
+
 Write-Host "`nXong! Ứng dụng: $App"
-Write-Host "  - ChamCongKhuonMat.exe : chấm công (nút bấm)"
-Write-Host "  - DangKyKhuonMat.exe   : đăng ký khuôn mặt"
+Write-Host "  - $Name.exe : 1 ứng dụng duy nhất gồm Chấm công + Đăng ký khuôn mặt"
 Write-Host "  - File nén: $Zip"
 Write-Host "Chép cả thư mục FaceAttendanceApp sang máy khác là chạy, không cần cài Python."

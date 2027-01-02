@@ -23,8 +23,9 @@ nghiêng đầu, đứng xa, ảnh mờ) trên tập LFW và các giải pháp c
 | 📷 Webcam thời gian thực | Nhận diện mượt 15–30 FPS nhờ IoU tracking + chỉ trích embedding khi cần (xem mục Hiệu năng) |
 | ⏰ Vào / ra, đi trễ, về sớm | Lần đầu = **Giờ vào** (CÓ MẶT / ĐI TRỄ); các lần sau = **Giờ về** (VỀ SỚM + nhắc nộp giấy ra cổng / VỀ ĐÚNG GIỜ); lấy lần về cuối làm tổng hợp |
 | 🤖 Tự động theo khung giờ | Tự bật 07:00–09:00, tự tắt ngoài khung, chỉ ghi lượt vào 1 lần/người; vẫn bật/tắt tay được |
-| 🖱️ Giao diện nút bấm | Cửa sổ Tkinter thân thiện: nút **Điểm danh / Tự động BẬT-TẮT / Mở báo cáo / Thoát**, bảng điểm danh (Giờ vào, Giờ về, Tình trạng về…), nhật ký phiên. Phím `SPACE` luôn = Điểm danh (kể cả khi nút khác đang giữ focus) |
-| 🖊️ Giao diện đăng ký khuôn mặt | `register_gui.py` — chụp webcam hoặc nạp ảnh từ thư mục, **đèn chất lượng** (điểm tin cậy / cỡ mặt / đủ nét / đủ sáng), tự lọc ảnh kém, **loại ảnh outlier**, **cảnh báo trùng người**, xóa người trong DB |
+| 🖥️ Một ứng dụng hợp nhất | **1 cửa sổ, 1 file `.exe`** gồm 2 tab **📷 Chấm công** và **🖊️ Đăng ký khuôn mặt** (`app_gui.py`); dùng chung model, camera và DB — đổi tab không phải khởi động lại, đăng ký/xóa người xong tab Chấm công tự cập nhật |
+| 🖱️ Giao diện chấm công | Nút **Điểm danh / Tự động BẬT-TẮT / Đăng ký khuôn mặt / Nạp lại DB / Mở báo cáo / Thoát**, bảng điểm danh (Giờ vào, Giờ về, Tình trạng về…), nhật ký phiên. Phím `SPACE` luôn = Điểm danh (kể cả khi nút khác đang giữ focus) |
+| 🖊️ Giao diện đăng ký khuôn mặt | Tab trong cùng ứng dụng — chụp webcam hoặc nạp ảnh từ thư mục, **đèn chất lượng** (điểm tin cậy / cỡ mặt / đủ nét / đủ sáng), tự lọc ảnh kém, **loại ảnh outlier**, **cảnh báo trùng người**, xóa người trong DB. Chưa có DB, ứng dụng tự mở sẵn tab này để đăng ký người đầu tiên |
 | ⌨️ Chế độ phím tắt | Cửa sổ OpenCV gọn: `SPACE` điểm danh, `A` tự động, `Q` thoát |
 | 🖼️ Chấm công từ ảnh | Quét cả thư mục ảnh như từng lượt quẹt thẻ, xuất CSV + Excel (3 sheet) |
 | 🗂️ Đăng ký khuôn mặt | `register_faces.py` — thêm/sửa/xóa người, xem danh sách |
@@ -42,12 +43,12 @@ cd face-attendance-system
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 3. Đăng ký khuôn mặt của bạn bằng giao diện (chụp webcam hoặc nạp thư mục ảnh)
-.\.venv\Scripts\python.exe -X utf8 scripts\register_gui.py
-#    (hoặc dùng dòng lệnh: scripts\register_faces.py --id NV001 --name "Nguyen Van A" --images anh\NV001\enroll)
-
-# 4. Chạy giao diện chấm công (auto tự bật vì đang trong khung 07:00–09:00)
-.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name sang --time 08:30
+# 3. Mở ứng dụng hợp nhất (1 cửa sổ gồm 2 tab: Chấm công + Đăng ký khuôn mặt)
+.\.venv\Scripts\python.exe -X utf8 scripts\app_gui.py --session-name sang --time 08:30
+#    - Chưa có khuôn mặt trong DB -> app tự mở tab "Đăng ký khuôn mặt" để chụp/nạp ảnh trước.
+#    - Đã có DB -> mở thẳng tab "Chấm công" (auto tự bật vì đang trong khung 07:00–09:00).
+#    - Mở sẵn tab Đăng ký: app_gui.py --tab register   (hoặc scripts\register_gui.py)
+#    (hoặc dòng lệnh: scripts\register_faces.py --id NV001 --name "Nguyen Van A" --images anh\NV001\enroll)
 ```
 
 - Lần chạy đầu, InsightFace **tự tải model** `buffalo_l.zip` (~282 MB) vào `models/` — chỉ một lần.
@@ -63,24 +64,26 @@ tại thư mục gốc repo chạy **một lần**:
 .\build_app.ps1
 ```
 
-Script tự cài PyInstaller (nếu thiếu), đóng gói 2 giao diện rồi gom vào thư mục **`dist\FaceAttendanceApp\`**
-(kèm file nén `dist\FaceAttendanceApp.zip` để chép sang máy khác):
+Script tự cài PyInstaller (nếu thiếu), đóng gói **MỘT ứng dụng duy nhất** rồi gom vào thư mục
+**`dist\FaceAttendanceApp\`** (kèm file nén `dist\FaceAttendanceApp.zip` để chép sang máy khác):
 
 | File trong `dist\FaceAttendanceApp\` | Vai trò |
 |---|---|
-| `ChamCongKhuonMat.exe` | Giao diện chấm công nút bấm (~155 MB) — nháy đôi để chạy |
-| `DangKyKhuonMat.exe` | Giao diện đăng ký khuôn mặt (~155 MB) — cũng tự mở khi bấm **🖊️ Đăng ký khuôn mặt** trong app chấm công |
+| `ChamCongKhuonMat.exe` | **Ứng dụng duy nhất** (~155 MB) gồm 2 tab **Chấm công** + **Đăng ký khuôn mặt** — nháy đôi để chạy |
 | `models\models\buffalo_l\` | 2 file model cần thiết (`det_10g.onnx`, `w600k_r50.onnx` ~182 MB) để chạy offline |
 | `configs\default.yaml` | Cấu hình (giờ làm, ngưỡng, âm thanh…) — sửa trực tiếp nếu muốn |
-| `assets\` | Logo ứng dụng: `logo_app.png` (hiện ở đầu giao diện + biểu tượng cửa sổ/taskbar) và `logo_app.ico` (biểu tượng nhúng sẵn vào file `.exe`) |
+| `assets\` | Logo ứng dụng: `logo_app.png` (hiện trên thanh tiêu đề dùng chung + biểu tượng cửa sổ/taskbar) và `logo_app.ico` (biểu tượng nhúng sẵn vào file `.exe`) |
 | `outputs\`, `data\` | Tự sinh cạnh file `.exe`: DB khuôn mặt, báo cáo CSV/Excel, ảnh enroll… |
 
 **Cách dùng hằng ngày (không gõ lệnh):**
 
 1. Mở thư mục `dist\FaceAttendanceApp\` → nháy đôi **`ChamCongKhuonMat.exe`**
    (có thể chuột phải → *Send to → Desktop (create shortcut)* để đưa biểu tượng ra màn hình chính).
-2. Cần thêm người mới? Bấm **🖊️ Đăng ký khuôn mặt** (tự mở `DangKyKhuonMat.exe`) → đăng ký xong bấm **🔄 Nạp lại DB**.
-3. Chép cả thư mục `FaceAttendanceApp` (hoặc file `FaceAttendanceApp.zip`) sang máy khác là chạy — **máy đó không cần cài Python**.
+2. Thanh trên cùng có 2 tab: **📷 Chấm công** và **🖊️ Đăng ký khuôn mặt**. Cần thêm người mới?
+   Bấm tab **🖊️ Đăng ký khuôn mặt** (hoặc nút cùng tên trong tab Chấm công) → đăng ký xong chuyển lại tab
+   **📷 Chấm công**: danh sách người và DB đã tự cập nhật, không mở thêm cửa sổ hay app nào khác.
+3. Chưa có DB (máy mới): app tự mở tab **Đăng ký khuôn mặt** trước để tạo DB, sau đó mới chấm công được.
+4. Chép cả thư mục `FaceAttendanceApp` (hoặc file `FaceAttendanceApp.zip`) sang máy khác là chạy — **máy đó không cần cài Python**.
 
 **Lưu ý:**
 
@@ -101,13 +104,8 @@ Script tự cài PyInstaller (nếu thiếu), đóng gói 2 giao diện rồi go
     --collect-all insightface --collect-all onnxruntime --collect-all cv2 ^
     --hidden-import PIL._tkinter_finder --hidden-import yaml ^
     --icon assets\logo_app.ico --add-data "assets;assets" --add-data "configs;configs" ^
-    --name ChamCongKhuonMat scripts\attendance_gui.py
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --paths . ^
-    --collect-all insightface --collect-all onnxruntime --collect-all cv2 ^
-    --hidden-import PIL._tkinter_finder --hidden-import yaml ^
-    --icon assets\logo_app.ico --add-data "assets;assets" --add-data "configs;configs" ^
-    --name DangKyKhuonMat scripts\register_gui.py
-# Sau đó chép 2 file .exe + assets\ + configs\ + models\models\buffalo_l\{det_10g,w600k_r50}.onnx vào cùng 1 thư mục
+    --name ChamCongKhuonMat scripts\app_gui.py
+# Sau đó chép ChamCongKhuonMat.exe + assets\ + configs\ + models\models\buffalo_l\{det_10g,w600k_r50}.onnx vào cùng 1 thư mục
 ```
 </details>
 
@@ -128,7 +126,7 @@ Script tự cài PyInstaller (nếu thiếu), đóng gói 2 giao diện rồi go
 
 ```
 face-attendance-system/
-├── build_app.ps1                 # đóng gói 2 giao diện thành .exe (dist\FaceAttendanceApp\)
+├── build_app.ps1                 # đóng gói 1 ứng dụng hợp nhất thành .exe (dist\FaceAttendanceApp\)
 ├── assets/                       # logo ứng dụng: logo_app.png (giao diện) + logo_app.ico (biểu tượng .exe)
 ├── configs/default.yaml          # ngưỡng cosine, chất lượng, giờ làm 09:00–17:00, khung auto 07:00–09:00, khung ROI, tham số realtime…
 ├── src/
@@ -146,28 +144,34 @@ face-attendance-system/
 │   └── metrics.py                # Wilson CI, ROC-AUC, confusion matrix…
 ├── scripts/
 │   ├── register_faces.py         # đăng ký / liệt kê / xóa khuôn mặt (dòng lệnh)
-│   ├── register_gui.py           # 🖊️ giao diện đăng ký khuôn mặt (Tkinter: webcam + nạp thư mục)
-│   ├── attendance_gui.py         # 🖱️ giao diện nút bấm (Tkinter)
-│   ├── attendance_webcam.py      # ⌨️ chấm công webcam (phím tắt, kèm cờ --gui)
+│   ├── app_gui.py                # 🖥️ ứng dụng hợp nhất: 1 cửa sổ, 2 tab, dùng chung model/camera/DB
+│   ├── attendance_gui.py         # 📷 tab Chấm công (Tkinter) — chạy trực tiếp cũng mở ứng dụng hợp nhất
+│   ├── register_gui.py           # 🖊️ tab Đăng ký khuôn mặt (Tkinter: webcam + nạp thư mục) — chạy trực tiếp mở sẵn tab này
+│   ├── attendance_webcam.py      # ⌨️ chấm công webcam (phím tắt, kèm cờ --gui mở ứng dụng hợp nhất)
 │   ├── attendance_images.py      # chấm công hàng loạt từ thư mục ảnh
 │   ├── capture_dataset.py        # chụp ảnh thành viên theo điều kiện (có --consent)
 │   ├── evaluate_new_member.py    # đánh giá khuôn mặt thành viên mới trên DB LFW
 │   ├── download_lfw.py / prepare_lfw.py      # tải LFW + tạo danh sách chia dữ liệu
 │   └── run_lfw_experiment.py / run_solutions_experiment.py / make_figures.py
 ├── docs/me01/                    # kết quả thử nghiệm thêm khuôn mặt thành viên (báo cáo + CSV)
-├── tests/                        # 174 kiểm thử đơn vị (9 file, chạy ~2 giây)
+├── tests/                        # 175 kiểm thử đơn vị (9 file, chạy ~2 giây)
 ├── requirements.txt
 └── README.md
 ```
 
 ## 📖 Hướng dẫn sử dụng
 
-### 1) Đăng ký khuôn mặt — giao diện nút bấm 🖊️ (khuyên dùng)
+### 1) Đăng ký khuôn mặt — tab trong ứng dụng hợp nhất 🖊️ (khuyên dùng)
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 scripts\register_gui.py
-# hoặc chỉ định DB khác: register_gui.py --db outputs\db\face_db.npz
+.\.venv\Scripts\python.exe -X utf8 scripts\app_gui.py --tab register
+# hoặc: scripts\register_gui.py   (cũng mở ứng dụng hợp nhất, sẵn ở tab Đăng ký)
+# chỉ định DB khác: app_gui.py --tab register --db outputs\db\face_db.npz
 ```
+
+Hoặc ngay trong ứng dụng đang chạy: bấm tab **🖊️ Đăng ký khuôn mặt** (hoặc nút cùng tên trong tab Chấm công).
+Tab này dùng chung model + camera + DB với tab Chấm công; đăng ký/xóa người xong quay lại tab Chấm công là
+danh sách tự cập nhật (chỉ chạy nhận diện ở tab đang hiển thị để không tranh CPU với nhau).
 
 | Thành phần | Công dụng |
 |---|---|
@@ -269,24 +273,28 @@ phím `M`) — áp dụng thống nhất cho nhận diện, khung ROI, khung v�
 ### 4) Chấm công webcam — giao diện nút bấm 🖱️
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 scripts\attendance_gui.py --session-name sang --time 08:30
-# hoặc: attendance_webcam.py <...> --gui
+.\.venv\Scripts\python.exe -X utf8 scripts\app_gui.py --session-name sang --time 08:30
+# hoặc: attendance_webcam.py <...> --gui   /   attendance_gui.py <...>   (đều mở ứng dụng hợp nhất)
 ```
+
+Ứng dụng gồm **một thanh tiêu đề chung** (logo + tên ứng dụng + 2 tab **📷 Chấm công** / **🖊️ Đăng ký khuôn mặt**)
+và vùng nội dung của tab đang chọn. Mặc định mở tab Chấm công nếu DB đã có người; DB chưa có thì mở tab Đăng ký
+(ép tab mở đầu bằng `--tab attendance|register|auto`).
 
 | Nút | Công dụng |
 |---|---|
 | **📷 Điểm danh** | Chốt bằng khung hình hiện tại: lần đầu = **vào**, các lần bấm sau = **về** (kèm nhắc nộp giấy nếu về sớm) |
 | **🔄 Tự động BẬT/TẮT** | Theo khung giờ 07:00–09:00 (tự bật/tắt); bấm để bật/tắt thủ công bất cứ lúc nào |
-| **🖊️ Đăng ký khuôn mặt** | Mở thẳng giao diện đăng ký (`register_gui.py`) ở cửa sổ riêng — dùng cùng file DB với phiên đang chạy |
-| **🔄 Nạp lại DB** | Nạp lại danh sách người từ file DB sau khi đăng ký / xóa người (không cần khởi động lại) |
+| **🖊️ Đăng ký khuôn mặt** | Chuyển sang tab Đăng ký khuôn mặt **trong cùng cửa sổ** (cùng app, cùng camera/model/DB) — đăng ký xong tab Chấm công tự cập nhật |
+| **🔄 Nạp lại DB** | Nạp lại danh sách người từ file DB (nếu DB bị sửa từ bên ngoài) |
 | **📂 Mở thư mục báo cáo** | Mở thẳng thư mục chứa CSV/Excel của phiên |
-| **⏹ Thoát (Q)** | Dừng và xuất báo cáo |
+| **⏹ Thoát (Q)** | Dừng và xuất báo cáo, đóng cả ứng dụng (cả 2 tab) |
 
 Cửa sổ gồm video nhận diện, **bảng điểm danh trực tiếp** (Mã, Họ tên, Giờ vào, Trạng thái, Giờ về,
 Tình trạng về, Sim) và nhật ký phiên; phím tắt dùng được ngay cả khi một nút bấm đang giữ focus:
-`SPACE` (hoặc `Enter`) = **Điểm danh**, `A` = bật/tắt tự động, `M` = lật gương camera, `Q` = thoát. Nút **🖊️ Đăng ký khuôn mặt**
-mở giao diện đăng ký ở cửa sổ riêng (chống mở trùng khi bấm nhiều lần); nút **🔄 Nạp lại DB** nhận người
-mới đăng ký mà không cần khởi động lại.
+`SPACE` (hoặc `Enter`) = **Điểm danh**, `A` = bật/tắt tự động, `M` = lật gương camera, `Q` = thoát.
+Nút **🖊️ Đăng ký khuôn mặt** chỉ chuyển tab (không mở `.exe`/tiến trình thứ 2); ở tab Đăng ký, `SPACE` = chụp ảnh
+(khi đang gõ trong ô Mã NV/Họ tên thì SPACE vẫn là dấu cách), `M` vẫn lật gương camera dùng chung.
 
 🔔 **Âm thanh phản hồi** (chuông hệ thống Windows — bật/tắt bằng `notify.chime_enabled` trong config):
 kêu “ting” khi **CÓ MẶT** (vào đúng giờ), **VỀ ĐÚNG GIỜ** và **đăng ký khuôn mặt thành công**; im lặng khi
@@ -388,7 +396,7 @@ accuracy 0.934–0.994 và AUC 0.972–0.996 tùy điều kiện; pipeline tổn
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-**174 test** (~2 giây, không cần camera/model):
+**175 test** (~2 giây, không cần camera/model):
 `test_core` (25: nghiệp vụ chấm công, vào/ra, về sớm, khung auto, cấu hình) ·
 `test_assets` (5: logo/icon hợp lệ, đường dẫn tài nguyên khi chạy mã nguồn và khi đóng gói .exe, giao diện + build dùng logo) ·
 `test_realtime` (35: tracking/cache/vote/camera thread, lật gương, RecognitionWorker bỏ qua khung cũ + giới hạn nhịp) ·
@@ -396,7 +404,7 @@ accuracy 0.934–0.994 và AUC 0.972–0.996 tùy điều kiện; pipeline tổn
 câu hướng dẫn theo trạng thái, bấm điểm danh khi trống khung / đang chờ phiếu, overlay vẽ khung, cấu hình ROI, gương mặc định) ·
 `test_evaluate_new_member` (14) · `test_overlay_and_checkin` (16) ·
 `test_enrollment` (19: chất lượng ảnh đăng ký, loại outlier, cảnh báo trùng) ·
-`test_gui_keys` (19: phím tắt SPACE/A/Q/M, bấm ra ngoài 2 ô nhập để SPACE chụp ảnh, nút đăng ký chống mở trùng, nạp lại DB, lệnh mở app khi đóng gói .exe, cờ gương) ·
+`test_gui_keys` (20: phím tắt SPACE/A/Q/M, bấm ra ngoài 2 ô nhập để SPACE chụp ảnh, ứng dụng hợp nhất 1 cửa sổ 2 tab — chuyển tab không mở tiến trình thứ 2, chọn tab mở đầu theo DB, đồng bộ DB giữa 2 tab, parser gộp tham số chấm công + đăng ký, nạp lại DB) ·
 `test_notify` (9: quy tắc kêu “ting”/im lặng, chuông Windows, sự kiện mới).
 
 ## 🔐 Đạo đức & dữ liệu cá nhân
