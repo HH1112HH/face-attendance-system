@@ -9,7 +9,8 @@
 Ví dụ:
   .venv\\Scripts\\python.exe -X utf8 scripts\\register_gui.py
   .venv\\Scripts\\python.exe -X utf8 scripts\\register_gui.py --db outputs\\db\\face_db.npz
-Phím: SPACE = chụp ảnh (khi không đang gõ chữ), Q = thoát.
+Phím: SPACE = chụp ảnh (khi không đang gõ chữ), Q = thoát. Bấm chuột ra ngoài 2 ô nhập
+(Mã NV, Họ tên) sẽ thoát chế độ nhập liệu để SPACE chụp ảnh ngay; hoặc bấm nút 📷 Chụp ảnh.
 """
 from __future__ import annotations
 
@@ -32,8 +33,9 @@ import tkinter as tk  # noqa: E402
 from tkinter import filedialog, messagebox, ttk  # noqa: E402
 from PIL import Image, ImageTk  # noqa: E402
 
-from scripts.attendance_webcam import open_camera  # noqa: E402
+from scripts.attendance_webcam import open_camera, resolve_mirror  # noqa: E402
 from src import conditions as C  # noqa: E402
+from src.assets import load_logo_rgba, set_window_icon  # noqa: E402
 from src.config import load_config  # noqa: E402
 from src.database import FaceDatabase  # noqa: E402
 from src.enrollment import (QualityReport, assess_enroll_frame,  # noqa: E402
@@ -94,7 +96,9 @@ class RegisterApp:
         if cap is None:
             raise RuntimeError("Không mở được webcam. Kiểm tra kết nối / quyền truy cập camera.")
         self.cap = cap
-        self.cam = LatestFrameCamera(cap)
+        # Lật gương camera theo config realtime.mirror / cờ --flip, --no-flip (mặc định BẬT)
+        self.mirror = resolve_mirror(args, self.cfg)
+        self.cam = LatestFrameCamera(cap, mirror=self.mirror)
         self.cam.start()
 
         # --- trạng thái ---
@@ -125,6 +129,7 @@ class RegisterApp:
         self.root.geometry("1340x830")
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_quit)
+        self._icon_photo = set_window_icon(self.root)       # logo ở thanh tiêu đề / taskbar
 
         # --- video (trái) ---
         left = tk.Frame(self.root, bg=BG_VIDEO, padx=10, pady=10)
@@ -138,10 +143,20 @@ class RegisterApp:
         right.pack(side="right", fill="y")
         right.pack_propagate(False)
 
-        tk.Label(right, text="ĐĂNG KÝ KHUÔN MẶT", bg=BG, fg=TEXT,
+        # Đầu bảng điều khiển: logo ứng dụng + tiêu đề
+        header = tk.Frame(right, bg=BG)
+        header.pack(fill="x", pady=(0, 6))
+        self._logo_photo = None
+        _logo = load_logo_rgba(56)
+        if _logo is not None:
+            self._logo_photo = ImageTk.PhotoImage(_logo)
+            tk.Label(header, image=self._logo_photo, bg=BG).pack(side="left", padx=(0, 12))
+        head_txt = tk.Frame(header, bg=BG)
+        head_txt.pack(side="left", fill="x", expand=True)
+        tk.Label(head_txt, text="ĐĂNG KÝ KHUÔN MẶT", bg=BG, fg=TEXT,
                  font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        tk.Label(right, text="SCRFD + ArcFace — chụp 5 ảnh đủ sáng, chính diện, đúng điều kiện chấm công",
-                 bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(anchor="w", pady=(0, 8))
+        tk.Label(head_txt, text="SCRFD + ArcFace — 5 ảnh đủ sáng, chính diện, đúng điều kiện chấm công",
+                 bg=BG, fg=MUTED, font=("Segoe UI", 10), wraplength=440, justify="left").pack(anchor="w")
 
         # thông tin người đăng ký
         form = tk.Frame(right, bg=BG)
@@ -164,6 +179,9 @@ class RegisterApp:
                   relief="flat", bd=0, cursor="hand2", takefocus=0,
                   font=("Segoe UI", 9, "bold"), command=self._on_choose_db).grid(
             row=2, column=2, sticky="e", pady=2)
+        tk.Label(right, text="Gõ xong thì bấm chuột ra ngoài 2 ô nhập để SPACE = Chụp ảnh "
+                             "(hoặc bấm nút 📷 Chụp ảnh)",
+                 bg=BG, fg=MUTED, font=("Segoe UI", 8), anchor="w").pack(anchor="w", pady=(0, 2))
 
         # đèn chất lượng
         qframe = tk.Frame(right, bg=PANEL, padx=10, pady=6)
@@ -181,12 +199,20 @@ class RegisterApp:
                  bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(anchor="w")
         self.thumbs_frame = tk.Frame(right, bg=BG)
         self.thumbs_frame.pack(anchor="w", pady=(2, 2))
+        self.thumb_boxes = []
         self.thumb_labels = []
         for i in range(self.target_count):
-            lbl = tk.Label(self.thumbs_frame, width=THUMB_W, height=THUMB_H, bg="#dde2ea",
-                           fg=MUTED, font=("Segoe UI", 14, "bold"), text=str(i + 1),
-                           relief="flat", bd=2)
-            lbl.grid(row=0, column=i, padx=(0, 4))
+            # Khung cố định kích thước PIXEL: nếu đặt width/height trực tiếp lên Label đang
+            # hiển thị số thứ tự thì Tk hiểu là số ký tự/dòng -> ô placeholder phình to,
+            # đẩy nút "Chụp ảnh" ra ngoài cửa sổ.
+            box = tk.Frame(self.thumbs_frame, width=THUMB_W, height=THUMB_H, bg="#dde2ea",
+                           highlightthickness=0, bd=0)
+            box.grid(row=i // 5, column=i % 5, padx=(0, 4), pady=(0, 4))
+            box.grid_propagate(False)
+            lbl = tk.Label(box, bg="#dde2ea", fg=MUTED, font=("Segoe UI", 14, "bold"),
+                           text=str(i + 1), relief="flat", bd=0, padx=0, pady=0)
+            lbl.place(relx=0.5, rely=0.5, anchor="center")
+            self.thumb_boxes.append(box)
             self.thumb_labels.append(lbl)
         self.lbl_capture = tk.Label(right, bg=BG, fg=TEXT, anchor="w",
                                     font=("Segoe UI", 10, "bold"))
@@ -245,8 +271,11 @@ class RegisterApp:
                  bg=BG, fg=MUTED, font=("Segoe UI", 8), wraplength=520, justify="left").pack(
             anchor="w", pady=(4, 0))
 
-        # phím tắt SPACE: luôn là Chụp ảnh, trừ khi đang gõ trong ô nhập
+        # phím tắt SPACE: luôn là Chụp ảnh, trừ khi đang gõ trong ô nhập.
+        # Bấm chuột ra bất kì đâu ngoài 2 ô nhập (Mã NV, Họ tên) sẽ thoát chế độ nhập liệu
+        # để SPACE dùng được ngay (kể cả khi vừa gõ xong mà chưa bấm Enter/Tab).
         self.root.bind("<KeyPress-space>", self._on_key)
+        self.root.bind("<ButtonPress-1>", self._on_global_click, add="+")
         self._bind_space_widgets(self.root)
 
         self.lbl_db.configure(text=self._short_db_path())
@@ -272,6 +301,18 @@ class RegisterApp:
             child.bind("<KeyPress-space>", self._on_key)
             self._bind_space_widgets(child)
 
+    def _on_global_click(self, event=None) -> None:
+        """Bấm chuột bất kì đâu ngoài 2 ô nhập ký tự -> thoát chế độ nhập liệu.
+
+        Trả focus về cửa sổ chính để phím SPACE ngay sau đó là Chụp ảnh (không gõ dấu cách
+        vào ô Mã NV / Họ tên nữa). Bấm vào chính ô nhập thì giữ nguyên để gõ bình thường.
+        """
+        widget = getattr(event, "widget", None)
+        if widget is not None and isinstance(widget, (tk.Entry, ttk.Entry)):
+            return None
+        self.root.focus_set()
+        return None
+
     # ------------------------------------------------------- cập nhật ------
     def _update_quality(self, rep: Optional[QualityReport]) -> None:
         keys = (("det_score", "Điểm tin cậy"), ("face_px", "Cỡ mặt"),
@@ -296,10 +337,10 @@ class RegisterApp:
                 small = cv2.resize(img, (THUMB_W, THUMB_H), interpolation=cv2.INTER_AREA)
                 rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
                 self._thumbs[i] = ImageTk.PhotoImage(Image.fromarray(rgb))
-                lbl.configure(image=self._thumbs[i], text="", width=THUMB_W, height=THUMB_H)
+                lbl.configure(image=self._thumbs[i], text="")
             else:
                 self._thumbs[i] = None
-                lbl.configure(image="", text=str(i + 1), width=THUMB_W, height=THUMB_H)
+                lbl.configure(image="", text=str(i + 1))
         note = ""
         if n >= self.target_count:
             note = " — đủ ảnh, bấm ✍️ Đăng ký"
@@ -379,8 +420,6 @@ class RegisterApp:
         if item is not None:
             self.last_seq, frame, _ts = item
             self._frames += 1
-            if self.args.flip:
-                frame = cv2.flip(frame, 1)
             self.frame = frame
             now = time.time()
             if now - self.last_preview >= 0.04:
@@ -631,7 +670,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--db", type=str, default=None, help="File DB .npz (mặc định outputs/db/face_db.npz)")
     ap.add_argument("--config", type=str, default=None)
     ap.add_argument("--camera", type=int, default=0)
-    ap.add_argument("--flip", action="store_true")
+    ap.add_argument("--flip", action=argparse.BooleanOptionalAction, default=None,
+                    help="Lật ngang ảnh camera như gương (mặc định theo config realtime.mirror: BẬT; "
+                         "dùng --no-flip để tắt)")
     ap.add_argument("--count", type=int, default=None, help="Số ảnh cần chụp (mặc định theo config: 5)")
     ap.add_argument("--countdown", type=float, default=2.0, help="Giây đếm ngược trước khi chụp")
     ap.add_argument("--threads", type=int, default=None, help="Số luồng CPU cho ONNX Runtime")

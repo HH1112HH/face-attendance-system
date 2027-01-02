@@ -22,9 +22,19 @@ Write-Host "Python: $Py"
 
 # 2) Cài PyInstaller (một lần)
 if (-not $SkipInstall) {
+    # PyInstaller/pip ghi log ra stderr; để ErrorActionPreference=Stop sẽ biến log thành lỗi,
+    # nên tạm chuyển Continue rồi tự kiểm tra mã thoát.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     & $Py -m pip install --quiet pyinstaller
-    if ($LASTEXITCODE -ne 0) { throw "Không cài được PyInstaller (cần Internet lần đầu)" }
+    $exitCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($exitCode -ne 0) { throw "Không cài được PyInstaller (cần Internet lần đầu)" }
 }
+
+$AssetsDir = Join-Path $Root "assets"
+$Icon = Join-Path $AssetsDir "logo_app.ico"
+if (-not (Test-Path $Icon)) { throw "Thiếu logo ứng dụng: $Icon" }
 
 $Common = @(
     "--noconfirm", "--clean", "--onefile", "--windowed",
@@ -34,6 +44,8 @@ $Common = @(
     "--collect-all", "cv2",
     "--hidden-import", "PIL._tkinter_finder",
     "--hidden-import", "yaml",
+    "--icon", $Icon,
+    "--add-data", "$AssetsDir;assets",
     "--add-data", "$Root\configs;configs"
 )
 
@@ -44,8 +56,12 @@ $Targets = @(
 )
 foreach ($t in $Targets) {
     Write-Host "`n=== Đang đóng gói $($t.Name).exe ... ==="
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     & $Py -m PyInstaller @Common --name $t.Name $t.Entry
-    if ($LASTEXITCODE -ne 0) { throw "Đóng gói $($t.Name) thất bại" }
+    $exitCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($exitCode -ne 0) { throw "Đóng gói $($t.Name) thất bại" }
 }
 
 # 4) Gom thành 1 thư mục ứng dụng: dist\FaceAttendanceApp\
@@ -55,6 +71,7 @@ New-Item -ItemType Directory -Force $App | Out-Null
 Copy-Item (Join-Path $Root "dist\ChamCongKhuonMat.exe") $App
 Copy-Item (Join-Path $Root "dist\DangKyKhuonMat.exe") $App
 Copy-Item (Join-Path $Root "configs") (Join-Path $App "configs") -Recurse
+Copy-Item $AssetsDir (Join-Path $App "assets") -Recurse
 Copy-Item (Join-Path $Root "README.md") $App
 
 # Model cho chạy offline: chỉ cần 2 file (phát hiện + nhận diện); thiếu thì app tự tải lần đầu

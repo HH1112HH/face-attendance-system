@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+import types
 import unittest
 from collections import deque
 from pathlib import Path
@@ -21,8 +22,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from src.attendance import AttendanceSystem  # noqa: E402
 from src.database import FaceDatabase  # noqa: E402
 from src.face_engine import FaceDetection  # noqa: E402
-from src.realtime import (LatestFrameCamera, RealtimeAttendance, Track,  # noqa: E402
-                          associate_tracks, bbox_iou)
+from src.realtime import (LatestFrameCamera, RecognitionWorker, RealtimeAttendance,  # noqa: E402
+                          Track, associate_tracks, bbox_iou)
 
 FRAME = np.zeros((480, 640, 3), dtype=np.uint8)
 
@@ -593,6 +594,121 @@ class TestLatestFrameCamera(unittest.TestCase):
             self.assertIsNone(cam.latest(after_seq=it[0], timeout=1.0))
         finally:
             cam.stop()
+            cam.join(timeout=2.0)
+
+    def test_mirror_flips_frame_and_can_toggle_live(self):
+        cap = FakeCap()
+        cam = LatestFrameCamera(cap, mirror=True)
+        cam.start()
+        try:
+            raw = np.zeros((2, 3, 3), dtype=np.uint8)
+            raw[:, 0], raw[:, 1], raw[:, 2] = 10, 20, 30
+            cap.push(raw)
+            it = cam.latest(after_seq=-1, timeout=2.0)
+            self.assertIsNotNone(it)
+            np.testing.assert_array_equal(it[1], raw[:, ::-1])   # lật ngang như soi gương
+
+            cam.mirror = False                                  # tắt gương khi đang chạy (phím M)
+            cap.push(raw)
+            it2 = cam.latest(after_seq=it[0], timeout=2.0)
+            self.assertIsNotNone(it2)
+            np.testing.assert_array_equal(it2[1], raw)
+        finally:
+            cap.close()
+            cam.stop()
+            cam.join(timeout=2.0)
+
+    def test_mirror_off_by_default(self):
+        cap = FakeCap()
+        cam = LatestFrameCamera(cap)
+        cam.start()
+        try:
+            raw = np.full((2, 3, 3), 5, dtype=np.uint8)
+            raw[:, 0] = 1
+            cap.push(raw)
+            it = cam.latest(after_seq=-1, timeout=2.0)
+            np.testing.assert_array_equal(it[1], raw)
+        finally:
+            cap.close()
+            cam.stop()
+            cam.join(timeout=2.0)
+
+
+class TestRecognitionWorker(unittest.TestCase):
+    """Nhận diện chạy ở luồng riêng: công bố kết quả mới nhất, bỏ qua khung cũ khi đang bận."""
+
+    def test_worker_publishes_latest_result_and_stops_with_camera(self):
+        cap = FakeCap()
+        cam = LatestFrameCamera(cap)
+        cam.start()
+        worker = RecognitionWorker(types.SimpleNamespace(process=lambda f: f), cam)
+        worker.start()
+        try:
+            f1 = np.full((4, 4, 3), 7, dtype=np.uint8)
+            cap.push(f1)
+            res = worker.wait_result(after_seq=-1, timeout=2.0)
+            self.assertIsNotNone(res)
+            seq, _frame, _ts, out = res
+            np.testing.assert_array_equal(out, f1)
+            self.assertEqual(worker.latest_result()[0], seq)
+            self.assertGreaterEqual(worker.processed, 1)
+
+            cap.close()
+            worker.join(timeout=2.0)
+            self.assertFalse(worker.is_alive())
+            self.assertIsNone(worker.error)
+        finally:
+            worker.stop()
+            cam.stop()
+            worker.join(timeout=2.0)
+            cam.join(timeout=2.0)
+
+    def test_worker_pacing_interval_from_max_fps(self):
+        rt = types.SimpleNamespace(process=lambda f: f)
+        cap = FakeCap()
+        cam = LatestFrameCamera(cap)
+        self.assertEqual(RecognitionWorker(rt, cam).min_interval, 0.0)
+        self.assertAlmostEqual(RecognitionWorker(rt, cam, max_fps=20).min_interval, 0.05)
+        self.assertEqual(RecognitionWorker(rt, cam, max_fps=0).min_interval, 0.0)
+
+    def test_worker_skips_stale_frames_after_slow_process(self):
+        cap = FakeCap()
+        cam = LatestFrameCamera(cap)
+        cam.start()
+        started = threading.Event()
+        release = threading.Event()
+        seen = []
+
+        def slow_process(frame):
+            seen.append(int(frame[0, 0, 0]))
+            if len(seen) == 1:               # giả lập ArcFace đang trích embedding ~0.3 s
+                started.set()
+                release.wait(2.0)
+            return frame
+
+        worker = RecognitionWorker(types.SimpleNamespace(process=slow_process), cam)
+        worker.start()
+        try:
+            cap.push(np.full((4, 4, 3), 1, dtype=np.uint8))
+            self.assertTrue(started.wait(2.0))
+            for v in (2, 3, 4):              # các khung mới đến trong lúc model còn bận
+                cap.push(np.full((4, 4, 3), v, dtype=np.uint8))
+            deadline = time.time() + 2.0
+            while cam.frames_read < 4 and time.time() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(cam.frames_read, 4)
+            release.set()
+            res = worker.wait_result(after_seq=1, timeout=2.0)
+            self.assertIsNotNone(res)
+            self.assertEqual(res[0], 4)      # khung 2, 3 bị bỏ qua -> luôn xử lý khung mới nhất
+            self.assertEqual(int(res[3][0, 0, 0]), 4)
+            self.assertEqual(seen, [1, 4])
+        finally:
+            release.set()
+            worker.stop()
+            cap.close()
+            cam.stop()
+            worker.join(timeout=2.0)
             cam.join(timeout=2.0)
 
 

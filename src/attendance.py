@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, time as dtime
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -322,10 +322,17 @@ class FrameRecognition:
     brightness: float = 0.0
     quality_flags: List[str] = field(default_factory=list)
     latency_ms: float = 0.0
+    roi: Optional[Tuple[int, int, int, int]] = None   # khung hướng dẫn (pixel) nếu đang bật ROI
+    in_frame: bool = False                            # có khuôn mặt trong khung (đã lọc theo ROI)
 
     @property
     def quality_ok(self) -> bool:
         return len(self.quality_flags) == 0
+
+    @property
+    def has_face(self) -> bool:
+        """True nếu có ít nhất một khuôn mặt trong khung (kể cả chưa có kết quả so khớp)."""
+        return bool(self.in_frame or self.faces)
 
 
 class AttendanceSystem:
@@ -406,4 +413,5 @@ class AttendanceSystem:
             best = max(results, key=lambda fm: fm.match.similarity).match
         elapsed = (_time.perf_counter() - t0) * 1000.0
         return FrameRecognition(faces=results, best=best, sharpness=sharp,
-                                brightness=bright, quality_flags=flags, latency_ms=elapsed)
+                                brightness=bright, quality_flags=flags, latency_ms=elapsed,
+                                in_frame=bool(results))

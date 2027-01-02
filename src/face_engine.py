@@ -82,7 +82,8 @@ class FaceEngine:
                  providers: Sequence[str] = ("CPUExecutionProvider",),
                  allowed_modules: Sequence[str] = ("detection", "recognition"),
                  intra_op_threads: Optional[int] = None,
-                 sequential: bool = True):
+                 sequential: bool = True,
+                 allow_spinning: bool = False):
         from insightface.app import FaceAnalysis  # import muộn để lỗi hiện rõ khi thiếu gói
 
         if isinstance(det_size, int):
@@ -102,6 +103,12 @@ class FaceEngine:
             if sequential:
                 opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            if not allow_spinning:
+                # Tắt spin-wait của thread pool ONNX Runtime: CPU giảm ~2-3 lần, detect/embed
+                # trên CPU còn nhanh hơn (benchmark 6 luồng: detect320 27 ms thay vì 76 ms,
+                # CPU 125 ms thay vì 395 ms) — quan trọng để video webcam không bị lag.
+                opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+                opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
             kwargs["sess_options"] = opts
         self.app = FaceAnalysis(name=model_name, root=self.root, **kwargs)
         self.app.prepare(ctx_id=-1, det_size=self.det_size)

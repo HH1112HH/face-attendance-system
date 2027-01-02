@@ -72,6 +72,7 @@ Script tự cài PyInstaller (nếu thiếu), đóng gói 2 giao diện rồi go
 | `DangKyKhuonMat.exe` | Giao diện đăng ký khuôn mặt (~155 MB) — cũng tự mở khi bấm **🖊️ Đăng ký khuôn mặt** trong app chấm công |
 | `models\models\buffalo_l\` | 2 file model cần thiết (`det_10g.onnx`, `w600k_r50.onnx` ~182 MB) để chạy offline |
 | `configs\default.yaml` | Cấu hình (giờ làm, ngưỡng, âm thanh…) — sửa trực tiếp nếu muốn |
+| `assets\` | Logo ứng dụng: `logo_app.png` (hiện ở đầu giao diện + biểu tượng cửa sổ/taskbar) và `logo_app.ico` (biểu tượng nhúng sẵn vào file `.exe`) |
 | `outputs\`, `data\` | Tự sinh cạnh file `.exe`: DB khuôn mặt, báo cáo CSV/Excel, ảnh enroll… |
 
 **Cách dùng hằng ngày (không gõ lệnh):**
@@ -88,6 +89,8 @@ Script tự cài PyInstaller (nếu thiếu), đóng gói 2 giao diện rồi go
 - Muốn đổi cấu hình / giờ làm / ngưỡng / âm thanh: sửa `configs\default.yaml` **cạnh file `.exe`** (không cần build lại).
 - Bản `.exe` chỉ là "vỏ" đóng gói mã nguồn + thư viện (PyInstaller onefile); dữ liệu khuôn mặt và báo cáo vẫn nằm trên máy bạn ở `outputs\`, `data\` cạnh app, không gửi đi đâu.
 - Sửa code xong muốn cập nhật app: chạy lại `.\build_app.ps1` (thêm `-SkipInstall` nếu đã cài PyInstaller).
+- Muốn đổi logo trong giao diện mà không build lại: thay file `assets\logo_app.png` cạnh file `.exe`
+  (biểu tượng trong Explorer/taskbar vẫn lấy từ `--icon assets\logo_app.ico` lúc build).
 
 <details>
 <summary>Lệnh thủ công (nếu không dùng <code>build_app.ps1</code>)</summary>
@@ -96,13 +99,15 @@ Script tự cài PyInstaller (nếu thiếu), đóng gói 2 giao diện rồi go
 .\.venv\Scripts\python.exe -m pip install pyinstaller
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --paths . ^
     --collect-all insightface --collect-all onnxruntime --collect-all cv2 ^
-    --hidden-import PIL._tkinter_finder --hidden-import yaml --add-data "configs;configs" ^
+    --hidden-import PIL._tkinter_finder --hidden-import yaml ^
+    --icon assets\logo_app.ico --add-data "assets;assets" --add-data "configs;configs" ^
     --name ChamCongKhuonMat scripts\attendance_gui.py
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --paths . ^
     --collect-all insightface --collect-all onnxruntime --collect-all cv2 ^
-    --hidden-import PIL._tkinter_finder --hidden-import yaml --add-data "configs;configs" ^
+    --hidden-import PIL._tkinter_finder --hidden-import yaml ^
+    --icon assets\logo_app.ico --add-data "assets;assets" --add-data "configs;configs" ^
     --name DangKyKhuonMat scripts\register_gui.py
-# Sau đó chép 2 file .exe + configs\ + models\models\buffalo_l\{det_10g,w600k_r50}.onnx vào cùng 1 thư mục
+# Sau đó chép 2 file .exe + assets\ + configs\ + models\models\buffalo_l\{det_10g,w600k_r50}.onnx vào cùng 1 thư mục
 ```
 </details>
 
@@ -124,16 +129,20 @@ Script tự cài PyInstaller (nếu thiếu), đóng gói 2 giao diện rồi go
 ```
 face-attendance-system/
 ├── build_app.ps1                 # đóng gói 2 giao diện thành .exe (dist\FaceAttendanceApp\)
-├── configs/default.yaml          # ngưỡng cosine, chất lượng, giờ làm 09:00–17:00, khung auto 07:00–09:00, tham số realtime…
+├── assets/                       # logo ứng dụng: logo_app.png (giao diện) + logo_app.ico (biểu tượng .exe)
+├── configs/default.yaml          # ngưỡng cosine, chất lượng, giờ làm 09:00–17:00, khung auto 07:00–09:00, khung ROI, tham số realtime…
 ├── src/
+│   ├── assets.py                 # đường dẫn + nạp logo/icon dùng chung cho bản chạy mã nguồn và .exe
 │   ├── conditions.py             # 5 điều kiện chụp giả lập + CLAHE/gamma/tăng sáng + đo nét
 │   ├── face_engine.py            # bọc SCRFD + ArcFace (analyze; tách detect/embed/warmup cho realtime)
 │   ├── database.py               # FaceDatabase: lưu template, so khớp cosine
 │   ├── attendance.py             # phiên chấm công, bình chọn đa khung, xuất CSV/Excel
-│   ├── realtime.py               # camera thread + IoU tracking + cache embedding + vote (chống lag)
+│   ├── realtime.py               # camera thread (lật gương) + RecognitionWorker (nhận diện luồng riêng) + IoU/cache/vote, chỉ nhận diện trong khung ROI
+│   ├── roi.py                    # khung hướng dẫn (ROI): tính khung pixel, cắt vùng, kiểm tra mặt nằm trong khung
+│   ├── guidance.py               # câu hướng dẫn theo trạng thái (đưa mặt vào khung / giữ yên / đã chấm công…)
 │   ├── enrollment.py             # đăng ký khuôn mặt: kiểm tra chất lượng ảnh, loại outlier, cảnh báo trùng
 │   ├── notify.py                 # âm báo "ting" (chuông Windows) khi CÓ MẶT / VỀ ĐÚNG GIỜ / đăng ký thành công
-│   ├── overlay.py                # vẽ khung/tên/trạng thái lên video (dùng chung 2 giao diện)
+│   ├── overlay.py                # vẽ khung ROI + khung/tên/trạng thái + câu hướng dẫn lên video (dùng chung 2 giao diện)
 │   └── metrics.py                # Wilson CI, ROC-AUC, confusion matrix…
 ├── scripts/
 │   ├── register_faces.py         # đăng ký / liệt kê / xóa khuôn mặt (dòng lệnh)
@@ -146,7 +155,7 @@ face-attendance-system/
 │   ├── download_lfw.py / prepare_lfw.py      # tải LFW + tạo danh sách chia dữ liệu
 │   └── run_lfw_experiment.py / run_solutions_experiment.py / make_figures.py
 ├── docs/me01/                    # kết quả thử nghiệm thêm khuôn mặt thành viên (báo cáo + CSV)
-├── tests/                        # 129 kiểm thử đơn vị (7 file, chạy ~2 giây)
+├── tests/                        # 174 kiểm thử đơn vị (9 file, chạy ~2 giây)
 ├── requirements.txt
 └── README.md
 ```
@@ -167,6 +176,9 @@ face-attendance-system/
 | **✍️ Đăng ký** | Tạo template (tự loại tối đa 1 ảnh outlier), lưu DB + ảnh enroll; **cảnh báo nếu trùng người khác** |
 | **↺ Làm lại ảnh / 🗑️ Xóa người chọn / Chọn DB…** | Chụp lại, xóa người khỏi DB, đổi file DB |
 
+- Có thể chụp bằng **nút 📷 Chụp ảnh** hoặc phím **SPACE**. Khi đang gõ trong 2 ô nhập (Mã NV / Họ tên),
+  SPACE vẫn là nhập dấu cách; **bấm chuột ra bất kì đâu ngoài 2 ô nhập** sẽ thoát chế độ nhập liệu để SPACE
+  chụp ảnh ngay.
 - **Đèn chất lượng** hiển thị liên tục: *Điểm tin cậy ≥ 0.60 · Cỡ mặt ≥ 120 px · Đủ nét ≥ 40 · Đủ sáng ≥ 55*
   (ngưỡng trong `configs/default.yaml` → mục `enrollment`).
 - Cần **3–5 ảnh** (nút Đăng ký bật từ 3 ảnh; nên đủ **5 ảnh**). Ảnh lưu ở `data/nhom_photos/<Mã NV>/enroll/`
@@ -214,9 +226,45 @@ một người được bỏ qua), người lạ được ghi log.
 .\.venv\Scripts\python.exe -X utf8 scripts\attendance_webcam.py --session-name demo --time 08:30
 ```
 
-`SPACE` = điểm danh (lần đầu = vào, các lần sau = về) · `A` = bật/tắt thủ công chế độ tự động · `Q` = thoát.
-Trên màn hình hiển thị đếm *Có mặt / Trễ / Vắng / Về sớm*, FPS và thời gian xử lý. `--auto` ép bật tự động
-ngay từ đầu; `--stats` in thống kê khi thoát.
+`SPACE` = điểm danh (lần đầu = vào, các lần sau = về) · `A` = bật/tắt thủ công chế độ tự động · `M` = lật
+gương camera · `Q` = thoát. Trên màn hình hiển thị đếm *Có mặt / Trễ / Vắng / Về sớm*, FPS và thời gian xử lý.
+Camera **mặc định lật ngang như soi gương** (`realtime.mirror: true` trong config; tắt bằng `--no-flip` hoặc
+phím `M`) — áp dụng thống nhất cho nhận diện, khung ROI, khung vẽ và cả giao diện đăng ký khuôn mặt.
+`--auto` ép bật tự động ngay từ đầu; `--stats` in thống kê khi thoát.
+
+**Khung hướng dẫn (ROI) — chỉ nhận diện khuôn mặt trong khung:**
+
+- Giữa khung hình camera có **khung chấm công** (viền đổi màu: vàng = chưa có ai trong khung, cam = có mặt
+  nhưng chưa nhận diện xong, xanh = đã nhận diện được); vùng ngoài khung được làm tối nhẹ để dễ canh khuôn mặt.
+- Hệ thống **chỉ cắt vùng trong khung** (kèm viền nới nhỏ) để đo chất lượng ảnh và chạy SCRFD; khuôn mặt
+  ngoài khung (người đi qua, người xếp hàng phía sau) **bị bỏ qua hoàn toàn** — không trích embedding,
+  không so khớp DB, không tạo track, không ảnh hưởng tới kết quả hay chế độ tự động.
+- Khuôn mặt phải nằm gần trọn trong khung (`min_inside`, mặc định 85% diện tích) mới được tính; rời khung là
+  bị ẩn ngay, vào lại thì bình chọn lại từ đầu.
+- **Câu hướng dẫn luôn hiện trên màn hình** (cả cửa sổ OpenCV lẫn dòng *Hướng dẫn* trong giao diện nút bấm):
+
+  | Tình huống | Câu hướng dẫn |
+  |---|---|
+  | Không có khuôn mặt trong khung | **“Vui lòng đưa khuôn mặt vào khung để chấm công”** |
+  | Có mặt nhưng quá xa / thiếu sáng / mờ | “Đưa khuôn mặt gần camera hơn” / “Thiếu sáng — hãy đứng nơi sáng hơn” / “Giữ yên, ảnh bị mờ…” |
+  | Có mặt, khớp người trong DB nhưng chưa đủ phiếu | “Đang nhận diện — giữ yên khuôn mặt trong khung” |
+  | Có mặt, không khớp ai trong DB | “Khuôn mặt chưa được đăng ký (người lạ)” |
+  | Đã nhận diện được | “Đã nhận diện: &lt;tên&gt; — giữ yên trong khung” |
+  | Đã chấm công (chế độ tự động) | “Đã chấm công lúc HH:MM” (không ghi lặp) |
+
+- **Bấm điểm danh khi chưa có ai trong khung** → chỉ hiện lời nhắc đưa khuôn mặt vào khung, **không ghi sự kiện
+  gì** (không còn ghi nhầm “người lạ 0.00”). Khuôn mặt vừa vào khung chưa đủ phiếu bình chọn cũng chỉ nhắc
+  giữ yên, không ghi nhầm người lạ. Người lạ thật (similarity dưới ngưỡng) vẫn được ghi log như trước.
+- Tùy chỉnh trong `configs/default.yaml` → mục `roi` (hoặc tắt tạm bằng cờ `--no-roi` để so sánh với
+  nhận diện toàn khung hình như cũ):
+
+  | Khóa | Ý nghĩa | Mặc định |
+  |---|---|---|
+  | `enabled` | bật/tắt khung hướng dẫn | `true` |
+  | `width_ratio`, `height_ratio` | kích thước khung theo tỉ lệ khung hình camera | `0.42`, `0.68` |
+  | `center_x`, `center_y` | tâm khung theo tỉ lệ khung hình (0..1) | `0.5`, `0.45` |
+  | `min_inside` | tỉ lệ diện tích khuôn mặt phải nằm trong khung | `0.85` |
+  | `pad_ratio` | viền nới vùng cắt quanh khung để bộ phát hiện đủ ngữ cảnh | `0.12` |
 
 ### 4) Chấm công webcam — giao diện nút bấm 🖱️
 
@@ -236,7 +284,7 @@ ngay từ đầu; `--stats` in thống kê khi thoát.
 
 Cửa sổ gồm video nhận diện, **bảng điểm danh trực tiếp** (Mã, Họ tên, Giờ vào, Trạng thái, Giờ về,
 Tình trạng về, Sim) và nhật ký phiên; phím tắt dùng được ngay cả khi một nút bấm đang giữ focus:
-`SPACE` (hoặc `Enter`) = **Điểm danh**, `A` = bật/tắt tự động, `Q` = thoát. Nút **🖊️ Đăng ký khuôn mặt**
+`SPACE` (hoặc `Enter`) = **Điểm danh**, `A` = bật/tắt tự động, `M` = lật gương camera, `Q` = thoát. Nút **🖊️ Đăng ký khuôn mặt**
 mở giao diện đăng ký ở cửa sổ riêng (chống mở trùng khi bấm nhiều lần); nút **🔄 Nạp lại DB** nhận người
 mới đăng ký mà không cần khởi động lại.
 
@@ -300,7 +348,21 @@ Cách đạt được: camera đọc ở **thread riêng chỉ giữ frame mới
 **cache embedding** (ArcFace chỉ chạy khi track mới / sau 6 khung / lúc chốt) +
 **giãn embedding ≤ 1 track/khung** + **bình chọn 3 khung** khi điểm danh.
 
-Nếu máy vẫn chậm, giảm tải: `--det-size 256 --det-interval 3 --rec-interval 8` (đỏi trong
+**Luồng xử lý tách giao diện khỏi model (bản sửa lag):**
+
+| Thành phần | Vai trò |
+|---|---|
+| `LatestFrameCamera` (thread đọc camera) | Đọc + lật gương sẵn, chỉ giữ khung mới nhất |
+| `RecognitionWorker` (thread nhận diện) | Chạy SCRFD + ArcFace trên khung mới nhất, công bố kết quả mới nhất, giới hạn ~12 khung/giây để không đốt CPU |
+| Vòng vẽ giao diện (Tkinter / OpenCV) | Luôn vẽ khung camera mới nhất kèm kết quả nhận diện mới nhất — **không bao giờ chờ model** |
+
+Nhờ vậy ArcFace (~0.2 s/lần trên CPU) không còn làm khựng video; khung cũ bị bỏ qua nên không trễ tích lũy.
+Đồng thời tắt cơ chế spin-wait của ONNX Runtime (`session.intra_op.allow_spinning=0` trong `FaceEngine`):
+benchmark 6 luồng cho thấy detect 320 nhanh hơn (~76 → 27 ms), ArcFace ~303 → 191 ms và CPU tiêu tốn
+giảm ~2–3 lần; đo thực tế ứng dụng GUI đang nhận diện chỉ dùng ~1.5 nhân CPU thay vì ~9 nhân như trước.
+Ngoài ra: làm tối vùng ngoài ROI bằng `cv2.convertScaleAbs` trên 4 dải chữ nhật (overlay 720p ~6 ms thay vì
+~26 ms), thu nhỏ ảnh bằng `cv2.resize` (thay PIL LANCZOS) và chỉ cập nhật chữ/FPS ~5 lần/giây.
+Nếu máy vẫn chậm, giảm tải: `--det-size 256 --det-interval 3 --rec-interval 8` (đổi trong
 `configs/default.yaml` → mục `realtime`).
 
 ## 🧪 Tái lập thí nghiệm LFW
@@ -326,12 +388,15 @@ accuracy 0.934–0.994 và AUC 0.972–0.996 tùy điều kiện; pipeline tổn
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-**129 test** (~2 giây, không cần camera/model):
+**174 test** (~2 giây, không cần camera/model):
 `test_core` (25: nghiệp vụ chấm công, vào/ra, về sớm, khung auto, cấu hình) ·
-`test_realtime` (30: tracking/cache/vote/camera thread) ·
+`test_assets` (5: logo/icon hợp lệ, đường dẫn tài nguyên khi chạy mã nguồn và khi đóng gói .exe, giao diện + build dùng logo) ·
+`test_realtime` (35: tracking/cache/vote/camera thread, lật gương, RecognitionWorker bỏ qua khung cũ + giới hạn nhịp) ·
+`test_roi_and_guidance` (32: khung ROI chỉ nhận diện trong khung, mặt ngoài khung bị bỏ qua, mặt rời/vào lại khung,
+câu hướng dẫn theo trạng thái, bấm điểm danh khi trống khung / đang chờ phiếu, overlay vẽ khung, cấu hình ROI, gương mặc định) ·
 `test_evaluate_new_member` (14) · `test_overlay_and_checkin` (16) ·
 `test_enrollment` (19: chất lượng ảnh đăng ký, loại outlier, cảnh báo trùng) ·
-`test_gui_keys` (16: phím tắt SPACE/A/Q, nút đăng ký chống mở trùng, nạp lại DB, lệnh mở app khi đóng gói .exe) ·
+`test_gui_keys` (19: phím tắt SPACE/A/Q/M, bấm ra ngoài 2 ô nhập để SPACE chụp ảnh, nút đăng ký chống mở trùng, nạp lại DB, lệnh mở app khi đóng gói .exe, cờ gương) ·
 `test_notify` (9: quy tắc kêu “ting”/im lặng, chuông Windows, sự kiện mới).
 
 ## 🔐 Đạo đức & dữ liệu cá nhân

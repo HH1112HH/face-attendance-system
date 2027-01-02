@@ -1,10 +1,17 @@
-"""Chấm công realtime qua webcam: nhấn SPACE để điểm danh, 'a' bật/tắt tự động, 'q' thoát.
+"""Chấm công realtime qua webcam: nhấn SPACE để điểm danh, 'a' bật/tắt tự động, 'm' lật gương, 'q' thoát.
 
 Luồng xử lý tối ưu (xem src/realtime.py):
-  - Camera đọc ở thread riêng, chỉ giữ khung MỚI NHẤT (không xử lý khung cũ -> không trễ/khựng).
+  - Camera đọc ở thread riêng, chỉ giữ khung MỚI NHẤT và lật gương sẵn (mặc định theo
+    `realtime.mirror`; tắt bằng `--no-flip`) — không xử lý khung cũ, không trễ/khựng.
+  - Nhận diện (SCRFD + ArcFace) chạy ở thread riêng (`RecognitionWorker`); vòng vẽ video chỉ
+    đọc kết quả mới nhất, không bao giờ chờ model -> video mượt theo nhịp camera.
+  - Khung hướng dẫn (ROI, mục `roi` trong config): chỉ đưa khuôn mặt vào khung giữa ảnh mới được
+    nhận diện; khuôn mặt ngoài khung (người đi qua / xếp hàng phía sau) bị bỏ qua hoàn toàn.
   - SCRFD chỉ chạy mỗi `det_interval` khung (det_size 320); giữa các khung dùng IoU tracking.
   - ArcFace chỉ chạy khi có track mới / sau `rec_interval` khung / lúc chốt điểm danh.
   - Kết quả chốt được bình chọn qua `vote_frames` khung gần nhất (mặc định 3).
+  - Không có ai trong khung -> hiện lời nhắc đưa khuôn mặt vào khung; bấm điểm danh khi trống
+    không ghi gì (không ghi nhầm "người lạ").
 
 Quy tắc chấm công (theo configs/default.yaml):
   - Lần đầu trong ngày = Giờ vào: ≤ 09:15 CÓ MẶT, muộn hơn ĐI TRỄ.
@@ -38,8 +45,8 @@ from src.database import FaceDatabase  # noqa: E402
 from src.face_engine import FaceEngine  # noqa: E402
 from src.notify import chime_enabled, outcome_status, play_chime, should_chime  # noqa: E402
 from src.overlay import draw_overlay  # noqa: E402
-from src.realtime import (LatestFrameCamera, build_realtime, build_realtime_params,  # noqa: E402
-                          perform_checkin)
+from src.realtime import (LatestFrameCamera, RecognitionWorker, build_realtime,  # noqa: E402
+                          build_realtime_params, perform_checkin)
 
 WINDOW_TITLE = "Cham cong khuon mat - SCRFD + ArcFace"
 
@@ -69,7 +76,9 @@ def add_common_args(ap: argparse.ArgumentParser, default_session: str) -> None:
                     help="Bật thủ công chế độ tự động ngay từ đầu (mặc định auto tự theo khung giờ 07:00–09:00)")
     ap.add_argument("--auto-interval", type=float, default=1.5)
     ap.add_argument("--out", type=str, default=None)
-    ap.add_argument("--flip", action="store_true", help="Lật ngang ảnh camera (như gương)")
+    ap.add_argument("--flip", action=argparse.BooleanOptionalAction, default=None,
+                    help="Lật ngang ảnh camera như gương (mặc định theo config realtime.mirror: BẬT; "
+                         "dùng --no-flip để tắt)")
     ap.add_argument("--ignore-quality", action="store_true", help="Bỏ qua cảnh báo chất lượng")
     ap.add_argument("--max-seconds", type=float, default=0.0, help="Tự thoát sau N giây (0 = không giới hạn)")
     ap.add_argument("--det-size", type=int, default=None, help="Kích thước SCRFD realtime (mặc định theo config: 320)")
@@ -78,12 +87,23 @@ def add_common_args(ap: argparse.ArgumentParser, default_session: str) -> None:
     ap.add_argument("--vote-frames", type=int, default=None, help="Số khung bình chọn khi chốt điểm danh (mặc định 3)")
     ap.add_argument("--threads", type=int, default=None, help="Số luồng CPU cho ONNX Runtime (mặc định theo config: 6)")
     ap.add_argument("--no-vote", action="store_true", help="Tắt bình chọn đa khung (chỉ dùng kết quả mới nhất)")
+    ap.add_argument("--no-roi", action="store_true",
+                    help="Tắt khung hướng dẫn ROI (nhận diện toàn khung hình như cũ — để so sánh/chẩn đoán)")
     ap.add_argument("--stats", action="store_true", help="In thống kê tốc độ khi kết thúc")
+
+
+def resolve_mirror(args, cfg) -> bool:
+    """Lật gương camera: ưu tiên cờ dòng lệnh (--flip/--no-flip), mặc định theo config realtime.mirror."""
+    flip = getattr(args, "flip", None)
+    if flip is None:
+        return bool((cfg.get("realtime") or {}).get("mirror", True))
+    return bool(flip)
 
 
 def build_pipeline(args):
     """Nạp cấu hình, DB, model và trả (realtime, session, system, cfg, rt_kwargs)."""
     cfg = load_config(args.config)
+    args.flip = resolve_mirror(args, cfg)          # chốt chế độ gương camera cho cả GUI/cửa sổ
     tcfg = cfg["thresholds"]
     rt_cfg = cfg.get("realtime", {}) or {}
     det_size = int(args.det_size if args.det_size is not None else rt_cfg.get("det_size", 320))
@@ -115,7 +135,11 @@ def build_pipeline(args):
         rt_cfg, det_size=det_size, det_size_far=det_size_far,
         det_interval=args.det_interval, rec_interval=args.rec_interval,
         vote_frames=1 if args.no_vote else args.vote_frames)
-    realtime = build_realtime(system, rt_cfg, **rt_kwargs)
+    # Khung hướng dẫn (ROI): mục `roi` trong config; --no-roi để tắt khi cần so sánh
+    roi_cfg = dict(cfg.get("roi", {}) or {})
+    if getattr(args, "no_roi", False):
+        roi_cfg["enabled"] = False
+    realtime = build_realtime(system, rt_cfg, roi=roi_cfg, **rt_kwargs)
 
     a = cfg["attendance"]
     cooldown = 0 if args.time else int(a["cooldown_seconds"])
@@ -154,8 +178,10 @@ def main() -> None:
     if cap is None:
         print("Không mở được webcam. Kiểm tra kết nối / quyền truy cập camera.")
         sys.exit(1)
-    cam = LatestFrameCamera(cap)
+    cam = LatestFrameCamera(cap, mirror=bool(args.flip))
     cam.start()
+    worker = RecognitionWorker(realtime, cam, max_fps=12)
+    worker.start()
 
     show = not args.no_window
     if show:
@@ -171,31 +197,35 @@ def main() -> None:
     _w0 = when_of(args)
     print(f"Tự động ban đầu: {'BẬT' if auto else 'TẮT'} "
           f"(khung {sched.window_start}–{sched.window_end}, giờ {_w0.strftime('%H:%M')})", flush=True)
+    print(f"Camera: {'gương (lật ngang)' if args.flip else 'không lật'} — nhấn M để đổi | "
+          f"nhận diện chạy ở luồng riêng, video vẽ mượt theo nhịp camera", flush=True)
     t_start = time.time()
     last_auto = 0.0
     message = ""
     message_until = 0.0
     frame_count = 0
     last_seq = -1
+    last_result_seq = -1
+    fr = realtime.idle_result()
+    frame = None
     fps_ema = 0.0
     t_prev: Optional[float] = None
 
     try:
         while True:
-            item = cam.latest(after_seq=last_seq)
-            if item is None:
-                break
-            last_seq, frame, _ts = item
-            frame_count += 1
             now = time.time()
-            if t_prev is not None:
-                dt = now - t_prev
-                if dt > 1e-6:
-                    inst = 1.0 / dt
-                    fps_ema = inst if fps_ema <= 0 else 0.9 * fps_ema + 0.1 * inst
-            t_prev = now
-            if args.flip:
-                frame = cv2.flip(frame, 1)
+            item = cam.latest(after_seq=last_seq, timeout=0.01)
+            got_frame = item is not None
+            if got_frame:
+                last_seq, frame, _ts = item
+                frame_count += 1
+                if t_prev is not None:
+                    dt = now - t_prev
+                    if dt > 1e-6:
+                        inst = 1.0 / dt
+                        fps_ema = inst if fps_ema <= 0 else 0.9 * fps_ema + 0.1 * inst
+                t_prev = now
+
             when = when_of(args)
             # Auto tự bật trong khung 07:00–09:00, tự tắt ngoài khung (trừ khi bật thủ công)
             new_auto = sched.current(when)
@@ -206,60 +236,67 @@ def main() -> None:
                 print(f"Tự động {'BẬT' if auto else 'TẮT'} theo khung "
                       f"{sched.window_start}–{sched.window_end}", flush=True)
 
-            fr = realtime.process(frame)
-            if show:
-                vis = draw_overlay(frame, fr, session, system.threshold,
-                                   message if now < message_until else "", auto, args.time, fps=fps_ema)
-                cv2.imshow(WINDOW_TITLE, vis)
-            key = cv2.waitKey(1) & 0xFF if show else -1
-            if key in (ord("q"), 27):
-                break
-
-            confirm_manual = key in (ord("s"), ord(" "), 13)
-            if key == ord("a"):
-                auto = sched.toggle(when)
-                message = f"Auto {'ON' if auto else 'OFF'}"
-                message_until = now + 2.0
-                print(f"Tự động (thủ công): {'BẬT' if auto else 'TẮT'}", flush=True)
-
-            confirm_auto = auto and (now - last_auto) >= args.auto_interval
-            if confirm_auto:
-                last_auto = now
-
-            if confirm_manual or confirm_auto:
-                if confirm_manual:
-                    # Chốt thủ công (SPACE/S): buộc detect + trích embedding mới rồi bình chọn
-                    n0 = len(session.events)
-                    new_msg = perform_checkin(realtime, session, frame, when,
-                                              ignore_quality=args.ignore_quality)
-                    chimed = chime_on and should_chime(outcome_status(session, n0))
-                    if chimed:
-                        play_chime()          # ting khi CÓ MẶT / VỀ ĐÚNG GIỜ (im khi trễ / về sớm / người lạ)
-                    print(new_msg + (" 🔔" if chimed else ""), flush=True)
-                else:
-                    # Auto: chỉ ghi lượt VÀO cho người chưa điểm danh (không ép embed lại -> không khựng)
-                    new_msg = ""
+            # Kết quả nhận diện mới nhất từ luồng riêng (không bao giờ chờ model)
+            res = worker.latest_result()
+            new_result = False
+            if res is not None and res[0] > last_result_seq:
+                last_result_seq = res[0]
+                fr = res[3]
+                new_result = True
+                # Auto: chỉ ghi lượt VÀO cho người chưa điểm danh (không ép embed lại)
+                if auto and (now - last_auto) >= args.auto_interval:
+                    last_auto = now
                     if fr.quality_ok and fr.best is not None and fr.best.accepted:
                         ev = session.record_auto(fr.best, when, source="webcam_auto")
                         if ev is not None:
                             chimed = chime_on and should_chime(ev.status)
                             if chimed:
                                 play_chime()
-                            new_msg = f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
-                            print(new_msg + (" 🔔" if chimed else ""), flush=True)
-                if new_msg:
-                    message = new_msg
-                    message_until = now + 3.0
-                if show:
-                    vis = draw_overlay(frame, fr, session, system.threshold,
-                                       message if now < message_until else "", auto, args.time, fps=fps_ema)
-                    cv2.imshow(WINDOW_TITLE, vis)
-                    cv2.waitKey(1)
+                            message = f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
+                            message_until = now + 3.0
+                            print(message + (" 🔔" if chimed else ""), flush=True)
 
+            if show and frame is not None and (got_frame or new_result):
+                vis = draw_overlay(frame, fr, session, system.threshold,
+                                   message if now < message_until else "", auto, args.time, fps=fps_ema)
+                cv2.imshow(WINDOW_TITLE, vis)
+            key = cv2.waitKey(1) & 0xFF if show else -1
+            if key in (ord("q"), 27):
+                break
+            if key == ord("a"):
+                auto = sched.toggle(when)
+                message = f"Auto {'ON' if auto else 'OFF'}"
+                message_until = now + 2.0
+                print(f"Tự động (thủ công): {'BẬT' if auto else 'TẮT'}", flush=True)
+            elif key in (ord("m"), ord("M")):
+                cam.mirror = not bool(cam.mirror)
+                message = "Camera guong (lat ngang)" if cam.mirror else "Camera khong lat"
+                message_until = now + 2.0
+                print(f"Camera: {'gương (lật ngang)' if cam.mirror else 'không lật'}", flush=True)
+            elif key in (ord("s"), ord(" "), 13) and frame is not None:
+                # Chốt thủ công (SPACE/S): buộc detect + trích embedding mới rồi bình chọn
+                n0 = len(session.events)
+                new_msg = perform_checkin(realtime, session, frame, when,
+                                          ignore_quality=args.ignore_quality)
+                chimed = chime_on and should_chime(outcome_status(session, n0))
+                if chimed:
+                    play_chime()          # ting khi CÓ MẶT / VỀ ĐÚNG GIỜ (im khi trễ / về sớm / người lạ)
+                print(new_msg + (" 🔔" if chimed else ""), flush=True)
+                message = new_msg
+                message_until = now + 3.0
+
+            if worker.error is not None:
+                print(f"Lỗi luồng nhận diện: {worker.error}", flush=True)
+                break
+            if cam.failed and not got_frame and not worker.is_alive():
+                break
             if args.max_seconds > 0 and (time.time() - t_start) >= args.max_seconds:
                 break
     finally:
+        worker.stop()
         cam.stop()
+        worker.join(timeout=1.5)
+        cam.join(timeout=1.5)
         cap.release()
         if show:
             cv2.destroyAllWindows()
@@ -267,8 +304,8 @@ def main() -> None:
     out_dir = Path(args.out) if args.out else (cfg["_paths"]["outputs"] / "attendance" / args.session_name)
     csv_paths = session.export_csv(out_dir)
     xlsx_path = session.export_excel(out_dir)
-    print(f"\nPhiên {session.session_name}: {frame_count} khung hình đã xử lý | {session.counts()} | "
-          f"người lạ: {session.unknown_count()}")
+    print(f"\nPhiên {session.session_name}: {frame_count} khung hiển thị / {worker.processed} khung nhận diện | "
+          f"{session.counts()} | người lạ: {session.unknown_count()}")
     print(f"Đã xuất: {csv_paths[0]} | {csv_paths[1]} | {xlsx_path}")
     if args.stats:
         s = realtime.stats_summary()

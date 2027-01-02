@@ -48,6 +48,18 @@ DEFAULTS: Dict[str, Any] = {
         "cooldown_seconds": 30,
         "vote_frames": 3,
     },
+    "realtime": {
+        "mirror": True,
+    },
+    "roi": {
+        "enabled": True,
+        "width_ratio": 0.42,
+        "height_ratio": 0.68,
+        "center_x": 0.5,
+        "center_y": 0.45,
+        "min_inside": 0.85,
+        "pad_ratio": 0.12,
+    },
     "notify": {
         "chime_enabled": True,
     },

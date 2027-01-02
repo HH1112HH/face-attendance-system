@@ -38,6 +38,16 @@ realtime:
   smooth_bbox: 0.5                # hệ số làm mượt bbox để vẽ (0 = không mượt, 1 = giữ nguyên)
   onnx_threads: 6                 # số luồng CPU cho ONNX Runtime (benchmark máy 8 nhân/12 luồng: 6 là tối ưu)
   cv_threads: 2                   # số luồng CPU cho OpenCV
+  mirror: true                    # lật ngang ảnh camera như gương (true); tắt bằng --no-flip hoặc phím M
+
+roi:                              # khung hướng dẫn đưa khuôn mặt vào chấm công (chỉ nhận diện trong khung)
+  enabled: true                   # bật khung; false = nhận diện toàn khung hình như cũ
+  width_ratio: 0.42               # bề rộng khung / bề rộng khung hình camera
+  height_ratio: 0.68              # chiều cao khung / chiều cao khung hình camera
+  center_x: 0.5                   # tâm khung theo trục ngang (0..1; 0.5 = chính giữa)
+  center_y: 0.45                  # tâm khung theo trục dọc (0..1; 0.45 = hơi cao cho ngang tầm mặt)
+  min_inside: 0.85                # tỉ lệ diện tích khuôn mặt phải nằm trong khung mới được nhận diện
+  pad_ratio: 0.12                 # nới vùng cắt quanh khung (tỉ lệ kích thước khung) để SCRFD đủ ngữ cảnh
 
 notify:
   chime_enabled: true             # kêu chuông hệ thống Windows khi CÓ MẶT / VỀ ĐÚNG GIỜ / đăng ký thành công

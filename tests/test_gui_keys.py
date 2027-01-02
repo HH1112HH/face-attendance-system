@@ -49,7 +49,7 @@ class _FakeFocusRoot:
         return self._focus
 
     def focus_set(self):
-        pass
+        self._focus = None
 
 
 class _FakeRegisterApp:
@@ -117,6 +117,31 @@ class TestRegisterGuiKeys(unittest.TestCase):
         fake = _FakeRegisterApp(focus=None)
         self.assertIsNone(rg.RegisterApp._on_key(fake, ev("a")))
         self.assertEqual(fake.calls, [])
+
+    def test_click_outside_entries_leaves_typing_so_space_captures(self):
+        class _FakeEntry:
+            pass
+
+        with mock.patch.object(rg.tk, "Entry", _FakeEntry), mock.patch.object(rg.ttk, "Entry", _FakeEntry):
+            entry = _FakeEntry()
+            fake = _FakeRegisterApp(focus=entry)
+            # Bấm vào chính ô nhập -> vẫn đang nhập, SPACE chỉ gõ dấu cách
+            rg.RegisterApp._on_global_click(fake, types.SimpleNamespace(widget=entry))
+            self.assertIs(fake.root.focus_get(), entry)
+            self.assertIsNone(rg.RegisterApp._on_key(fake, ev("space")))
+            self.assertEqual(fake.calls, [])
+            # Bấm ra ngoài (video / nhãn / nút / nền) -> thoát nhập liệu, SPACE = chụp ảnh
+            rg.RegisterApp._on_global_click(fake, types.SimpleNamespace(widget=object()))
+            self.assertIsNone(fake.root.focus_get())
+            self.assertEqual(rg.RegisterApp._on_key(fake, ev("space")), "break")
+            self.assertEqual(fake.calls, ["capture"])
+
+    def test_register_gui_has_visible_capture_button_and_click_binding(self):
+        src = (PROJECT_ROOT / "scripts" / "register_gui.py").read_text(encoding="utf-8")
+        self.assertIn('self.root.bind("<ButtonPress-1>", self._on_global_click, add="+")', src)
+        self.assertIn('text="📷  Chụp ảnh (SPACE)"', src)
+        # ô ảnh mẫu cố định kích thước pixel (không phình to làm mất nút Chụp ảnh)
+        self.assertIn("grid_propagate(False)", src)
 
 
 class TestAttendanceGuiRegisterIntegration(unittest.TestCase):
@@ -230,6 +255,12 @@ class TestBuildRegisterCommand(unittest.TestCase):
             self.assertNotIn("--flip", cmd)
             cmd2 = ag.build_register_command("x.npz", 2, flip=True, frozen=True, exe_path=str(fake_exe))
             self.assertIn("--flip", cmd2)
+
+    def test_register_gets_explicit_mirror_flag(self):
+        cmd = ag.build_register_command("db.npz", 0, flip=False, frozen=False,
+                                        project_root=PROJECT_ROOT)
+        self.assertIn("--no-flip", cmd)          # vẫn lật gương được kể cả khi app chính tắt gương
+        self.assertNotIn("--flip", cmd)
 
     def test_frozen_mode_missing_exe_returns_empty(self):
         with tempfile.TemporaryDirectory() as td:

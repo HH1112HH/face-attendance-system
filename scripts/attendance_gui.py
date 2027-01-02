@@ -14,7 +14,11 @@ Nút bấm:
   🔄 Tự động BẬT/TẮT  : bật/tắt chế độ ghi nhận tự động
   📂 Mở thư mục báo cáo: mở thư mục chứa CSV/Excel của phiên
   ⏹ Thoát             : dừng và xuất báo cáo CSV + Excel
-Phím tắt vẫn dùng được: SPACE / A / Q (giống chế độ cửa sổ OpenCV).
+Phím tắt vẫn dùng được: SPACE / A / M (lật gương camera) / Q (giống chế độ cửa sổ OpenCV).
+
+Luồng xử lý: camera đọc + lật gương ở thread riêng (`LatestFrameCamera`) → nhận diện chạy ở
+thread riêng (`RecognitionWorker`) → giao diện chỉ vẽ khung camera mới nhất kèm kết quả mới
+nhất, không bao giờ chờ SCRFD/ArcFace nên video luôn mượt.
 """
 from __future__ import annotations
 
@@ -39,12 +43,16 @@ from PIL import Image, ImageTk  # noqa: E402
 
 from scripts.attendance_webcam import (add_common_args, build_pipeline,  # noqa: E402
                                        open_camera, when_of)
+from src.assets import load_logo_rgba, set_window_icon  # noqa: E402
 from src.attendance import AutoSchedule  # noqa: E402
 from src.database import FaceDatabase  # noqa: E402
+from src.guidance import LEVEL_INFO, LEVEL_OK, LEVEL_WARN, frame_guidance  # noqa: E402
 from src.notify import (chime_enabled, outcome_status, play_chime,  # noqa: E402
                         should_chime)
 from src.overlay import draw_overlay  # noqa: E402
-from src.realtime import LatestFrameCamera, perform_checkin  # noqa: E402
+from src.realtime import LatestFrameCamera, RecognitionWorker, perform_checkin  # noqa: E402
+
+VIDEO_W, VIDEO_H = 760, 570      # kích thước vùng hiển thị video trong giao diện
 
 # Màu sắc giao diện
 BG = "#f4f6fb"           # nền chung
@@ -62,6 +70,9 @@ BLUE = "#1565c0"
 
 STATUS_COLORS = {"CÓ MẶT": GREEN, "ĐI TRỄ": "#e67e22", "VẮNG": "#95a5a6",
                  "VỀ SỚM": RED, "VỀ ĐÚNG GIỜ": GREEN}
+# Màu nền/chữ của dòng hướng dẫn theo mức độ (info / warn / ok)
+GUIDE_COLORS = {LEVEL_INFO: ("#e8f0fe", BLUE), LEVEL_WARN: ("#fff3e0", "#b26a00"),
+                LEVEL_OK: ("#e8f5e9", GREEN_D)}
 
 
 def build_register_command(db_path, camera: int, flip: bool = False,
@@ -74,21 +85,18 @@ def build_register_command(db_path, camera: int, flip: bool = False,
     Trả về list rỗng nếu là bản đóng gói nhưng không tìm thấy file .exe đi kèm.
     """
     common = ["--db", str(db_path), "--camera", str(int(camera))]
+    # register_gui mặc định lật gương theo config; truyền cờ rõ ràng để khớp trạng thái app chấm công
+    flip_flag = "--flip" if flip else "--no-flip"
     if frozen:
         base = Path(exe_path).resolve().parent if exe_path else Path(sys.executable).resolve().parent
         for name in ("DangKyKhuonMat.exe", "register_gui.exe"):
             exe = base / name
             if exe.exists():
-                cmd = [str(exe)] + common
-                if flip:
-                    cmd.append("--flip")
-                return cmd
+                return [str(exe)] + common + [flip_flag]
         return []
     root = Path(project_root) if project_root else PROJECT_ROOT
     cmd = [sys.executable, "-X", "utf8", str(root / "scripts" / "register_gui.py")] + common
-    if flip:
-        cmd.append("--flip")
-    return cmd
+    return cmd + [flip_flag]
 
 
 class AttendanceApp:
@@ -105,10 +113,18 @@ class AttendanceApp:
         if cap is None:
             raise RuntimeError("Không mở được webcam. Kiểm tra kết nối / quyền truy cập camera.")
         self.cap = cap
-        self.cam = LatestFrameCamera(cap)
+        # Camera đọc + lật gương ở thread riêng: mọi nơi (nhận diện, ROI, điểm danh tay, video)
+        # dùng chung khung đã lật. args.flip đã được build_pipeline chốt theo config/--no-flip.
+        self.cam = LatestFrameCamera(cap, mirror=bool(getattr(args, "flip", False)))
         self.cam.start()
+        # Nhận diện chạy ở thread riêng: giao diện không bao giờ chờ SCRFD/ArcFace -> video mượt.
+        # max_fps=12: đủ nhạy để nhận ra khuôn mặt mới (<0.1 s) nhưng không đốt CPU liên tục.
+        self.worker = RecognitionWorker(self.realtime, self.cam, max_fps=12)
+        self.worker.start()
 
-        self.last_seq = -1
+        self.last_seq = -1              # số thứ tự khung camera mới nhất đã vẽ
+        self.last_result_seq = -1       # số thứ tự kết quả nhận diện mới nhất đã xử lý
+        self._last_status_refresh = 0.0
         self.frame = np.zeros((480, 640, 3), dtype=np.uint8)
         self.fr: Optional[object] = None
         a_cfg = self.cfg["attendance"]
@@ -123,13 +139,14 @@ class AttendanceApp:
         self.t_prev: Optional[float] = None
         self.message = ""
         self.message_until = 0.0
+        self._guide_text: Optional[str] = None
         self._photo: Optional[ImageTk.PhotoImage] = None
         self._running = True
         self._frames = 0
 
         self._build_ui()
         self._set_auto_button_state()
-        self.root.after(40, self._tick)
+        self.root.after(15, self._tick)
 
     # ------------------------------------------------------------- UI ------
     def _build_ui(self) -> None:
@@ -138,7 +155,8 @@ class AttendanceApp:
         self.root.geometry("1340x800")
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_quit)
-        for key in ("a", "A", "q", "Q", "space", "Return", "KP_Enter"):
+        self._icon_photo = set_window_icon(self.root)       # logo ở thanh tiêu đề / taskbar
+        for key in ("a", "A", "m", "M", "q", "Q", "space", "Return", "KP_Enter"):
             self.root.bind(f"<KeyPress-{key}>", self._on_key)
 
         # --- vùng video (trái) ---
@@ -153,10 +171,20 @@ class AttendanceApp:
         right.pack(side="right", fill="y")
         right.pack_propagate(False)
 
-        tk.Label(right, text="CHẤM CÔNG KHUÔN MẶT", bg=BG, fg=TEXT,
+        # Đầu bảng điều khiển: logo ứng dụng + tiêu đề
+        header = tk.Frame(right, bg=BG)
+        header.pack(fill="x", pady=(0, 8))
+        self._logo_photo = None
+        _logo = load_logo_rgba(58)
+        if _logo is not None:
+            self._logo_photo = ImageTk.PhotoImage(_logo)
+            tk.Label(header, image=self._logo_photo, bg=BG).pack(side="left", padx=(0, 12))
+        head_txt = tk.Frame(header, bg=BG)
+        head_txt.pack(side="left", fill="x", expand=True)
+        tk.Label(head_txt, text="CHẤM CÔNG KHUÔN MẶT", bg=BG, fg=TEXT,
                  font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        tk.Label(right, text="SCRFD + ArcFace — nhận diện và điểm danh tự động",
-                 bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(anchor="w", pady=(0, 10))
+        tk.Label(head_txt, text="SCRFD + ArcFace — nhận diện và điểm danh tự động",
+                 bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(anchor="w")
 
         tk.Label(right, text="Thông tin phiên", bg=BG, fg=MUTED,
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
@@ -198,6 +226,10 @@ class AttendanceApp:
         self.lbl_counts = tk.Label(right, bg=PANEL, fg=TEXT, anchor="w",
                                    font=("Segoe UI", 10, "bold"), padx=10, pady=6)
         self.lbl_counts.pack(fill="x", pady=(0, 6))
+        # Dòng hướng dẫn động theo trạng thái khung hình (đưa mặt vào khung / giữ yên / đã chấm công…)
+        self.lbl_guide = tk.Label(right, bg="#e8f0fe", fg=BLUE, anchor="w", wraplength=510,
+                                  justify="left", font=("Segoe UI", 11, "bold"), padx=10, pady=8)
+        self.lbl_guide.pack(fill="x", pady=(0, 6))
         self.lbl_message = tk.Label(right, bg="#fff6e5", fg="#b26a00", anchor="w",
                                     wraplength=510, justify="left",
                                     font=("Segoe UI", 10, "bold"), padx=10, pady=6)
@@ -239,6 +271,11 @@ class AttendanceApp:
                   f"bấm về trước {self.session.leave_grace.strftime('%H:%M')} = VỀ SỚM (nhắc nộp giấy ra cổng).")
         self._log(f"Auto tự bật trong khung {self.sched.window_start}–{self.sched.window_end}, "
                   f"ngoài khung chỉ chấm thủ công (nút 📷 / SPACE).")
+        self._log(f"Camera: {'gương (lật ngang)' if self.args.flip else 'không lật'} — "
+                  f"nhấn M để đổi; nhận diện chạy ở luồng riêng để video luôn mượt.")
+        if getattr(self.realtime, "roi_cfg", None):
+            self._log("Đưa khuôn mặt vào KHUNG CHĂM CÔNG ở giữa camera — khuôn mặt ngoài khung "
+                      "bị bỏ qua (không ảnh hưởng khi có người đi qua / xếp hàng phía sau).")
         self._log(f"Tự động ban đầu: {'BẬT' if self.auto else 'TẮT'} "
                   f"(giờ {when_of(self.args).strftime('%H:%M')}).")
         # SPACE luôn = Điểm danh kể cả khi một nút bấm đang giữ focus (tránh kích hoạt nhầm nút khác)
@@ -293,6 +330,11 @@ class AttendanceApp:
         self.lbl_counts.configure(
             text=f"✅ Có mặt: {c['CÓ MẶT']}   ⏰ Đi trễ: {c['ĐI TRỄ']}   "
                  f"🏃 Về sớm: {c['VỀ SỚM']}   👻 Người lạ: {self.session.unknown_count()}")
+        guide = frame_guidance(self.fr, self.session, self.auto, self.threshold)
+        if guide.text != self._guide_text:
+            self._guide_text = guide.text
+            bg, fg = GUIDE_COLORS.get(guide.level, GUIDE_COLORS[LEVEL_INFO])
+            self.lbl_guide.configure(text=guide.text, bg=bg, fg=fg)
 
     def _announce(self, text: str, seconds: float = 3.0) -> None:
         self.message = text
@@ -316,65 +358,80 @@ class AttendanceApp:
         vis = draw_overlay(frame, fr, self.session, self.threshold,
                            self.message if now < self.message_until else "",
                            self.auto, self.args.time, fps=self.fps_ema)
-        rgb = cv2.cvtColor(vis, cv2.COLOR_BGR2RGB)
-        img = Image.fromarray(rgb).resize((760, 570), Image.LANCZOS)
+        # Thu nhỏ bằng OpenCV (nhanh gấp nhiều lần PIL LANCZOS) rồi mới chuyển sang ảnh Tk
+        small = cv2.resize(vis, (VIDEO_W, VIDEO_H), interpolation=cv2.INTER_LINEAR)
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        img = Image.fromarray(rgb)
         self._photo = ImageTk.PhotoImage(img)
         self.video_lbl.configure(image=self._photo)
 
     # ------------------------------------------------------- vòng lặp -----
+    def _handle_new_result(self, fr, now: float) -> None:
+        """Xử lý kết quả nhận diện mới (trên luồng giao diện): auto theo giờ + ghi tự động."""
+        when = when_of(self.args)
+        # Auto tự bật trong khung 07:00–09:00, tự tắt ngoài khung (trừ khi bật thủ công)
+        new_auto = self.sched.current(when)
+        if new_auto != self.auto:
+            self.auto = new_auto
+            self._set_auto_button_state()
+            text = (f"Tự động {'BẬT' if self.auto else 'TẮT'} theo khung "
+                    f"{self.sched.window_start}–{self.sched.window_end}")
+            self._log(text, print_too=True)
+            self._announce(text, 2.5)
+        # tự động điểm danh: chỉ ghi lượt VÀO cho người chưa điểm danh (không ép embed lại)
+        if self.auto and (now - self.last_auto) >= self.args.auto_interval:
+            self.last_auto = now
+            if (fr.quality_ok and fr.best is not None
+                    and fr.best.accepted and fr.best.person_id):
+                ev = self.session.record_auto(fr.best, when, source="webcam_auto")
+                if ev is not None:
+                    chimed = self._maybe_chime(ev.status)
+                    text = f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
+                    self._log(f"Tự động: {text}{' 🔔' if chimed else ''}", print_too=True)
+                    self._announce(text)
+                    self._refresh_table()
+
     def _tick(self) -> None:
         if not self._running:
             return
-        item = self.cam.latest(after_seq=self.last_seq, timeout=0.2)
+        now = time.time()
+        # 1) Kết quả nhận diện mới nhất từ luồng riêng (không chờ model -> không khựng video)
+        res = self.worker.latest_result()
+        if res is not None and res[0] > self.last_result_seq:
+            self.last_result_seq, _rframe, _rts, fr = res
+            self.fr = fr
+            self._handle_new_result(fr, now)
+
+        # 2) Vẽ khung camera mới nhất (kể cả khi model còn đang xử lý khung trước)
+        item = self.cam.latest(after_seq=self.last_seq, timeout=0)
         if item is not None:
             self.last_seq, frame, _ts = item
             self._frames += 1
-            now = time.time()
             if self.t_prev is not None:
                 dt = now - self.t_prev
                 if dt > 1e-6:
                     inst = 1.0 / dt
                     self.fps_ema = inst if self.fps_ema <= 0 else 0.9 * self.fps_ema + 0.1 * inst
             self.t_prev = now
-            if self.args.flip:
-                frame = cv2.flip(frame, 1)
             self.frame = frame
-            when = when_of(self.args)
-            # Auto tự bật trong khung 07:00–09:00, tự tắt ngoài khung (trừ khi bật thủ công)
-            new_auto = self.sched.current(when)
-            if new_auto != self.auto:
-                self.auto = new_auto
-                self._set_auto_button_state()
-                text = (f"Tự động {'BẬT' if self.auto else 'TẮT'} theo khung "
-                        f"{self.sched.window_start}–{self.sched.window_end}")
-                self._log(text, print_too=True)
-                self._announce(text, 2.5)
-            self.fr = self.realtime.process(frame)
-
-            # tự động điểm danh: chỉ ghi lượt VÀO cho người chưa điểm danh (không ép embed lại)
-            if self.auto and (now - self.last_auto) >= self.args.auto_interval:
-                self.last_auto = now
-                if (self.fr.quality_ok and self.fr.best is not None
-                        and self.fr.best.accepted and self.fr.best.person_id):
-                    ev = self.session.record_auto(self.fr.best, when, source="webcam_auto")
-                    if ev is not None:
-                        chimed = self._maybe_chime(ev.status)
-                        text = f"{ev.status}: {ev.name} ({ev.similarity:.2f})"
-                        self._log(f"Tự động: {text}{' 🔔' if chimed else ''}", print_too=True)
-                        self._announce(text)
-                        self._refresh_table()
-
-            if self.args.max_seconds > 0 and (now - self.t_start) >= self.args.max_seconds:
-                self.root.after(0, self._on_quit)
-                return
-
-            self._update_video(frame, self.fr, now)
-            self._refresh_status()
-        elif self.cam.failed:
+            fr_view = self.fr if self.fr is not None else self.realtime.idle_result(frame.shape)
+            self._update_video(frame, fr_view, now)
+            # Cập nhật chữ/FPS ~5 lần/giây để không tốn thời gian vẽ giao diện mỗi khung
+            if now - self._last_status_refresh >= 0.2:
+                self._last_status_refresh = now
+                self._refresh_status()
+        elif self.cam.failed and not self.worker.is_alive():
             self._log("Camera đã ngừng truyền khung hình — đang đóng phiên.")
             self.root.after(0, self._on_quit)
             return
-        self.root.after(40, self._tick)
+        if self.worker.error is not None:
+            self._log(f"Lỗi luồng nhận diện: {self.worker.error} — đang đóng phiên.", print_too=True)
+            self.root.after(0, self._on_quit)
+            return
+        if self.args.max_seconds > 0 and (now - self.t_start) >= self.args.max_seconds:
+            self.root.after(0, self._on_quit)
+            return
+        self.root.after(15, self._tick)
 
     # ------------------------------------------------------- hành động ----
     def _maybe_chime(self, status: Optional[str]) -> bool:
@@ -403,6 +460,15 @@ class AttendanceApp:
         self._set_auto_button_state()
         self._log(f"Tự động (thủ công): {'BẬT' if self.auto else 'TẮT'}", print_too=True)
         self._announce(f"Tự động: {'BẬT' if self.auto else 'TẮT'}")
+
+    def _on_toggle_mirror(self) -> None:
+        """Lật gương camera (như soi gương) khi đang chạy — phím M."""
+        self.root.focus_set()
+        self.args.flip = not bool(getattr(self.args, "flip", False))
+        self.cam.mirror = self.args.flip
+        text = "Camera: gương (lật ngang)" if self.args.flip else "Camera: không lật"
+        self._log(text, print_too=True)
+        self._announce(text)
 
     def _on_open_register(self) -> None:
         """Mở giao diện đăng ký khuôn mặt (register_gui.py hoặc DangKyKhuonMat.exe) ở cửa sổ riêng."""
@@ -465,6 +531,9 @@ class AttendanceApp:
         if key in ("a", "A"):
             self._on_toggle_auto()
             return "break"
+        if key in ("m", "M"):
+            self._on_toggle_mirror()
+            return "break"
         if key in ("q", "Q"):
             self._on_quit()
             return "break"
@@ -474,13 +543,17 @@ class AttendanceApp:
         if not self._running:
             return
         self._running = False
+        self.worker.stop()
         self.cam.stop()
+        self.worker.join(timeout=1.5)
+        self.cam.join(timeout=1.5)
         self.cap.release()
         out_dir = (Path(self.args.out) if self.args.out
                    else self.cfg["_paths"]["outputs"] / "attendance" / self.args.session_name)
         csv_paths = self.session.export_csv(out_dir)
         xlsx_path = self.session.export_excel(out_dir)
-        print(f"\nPhiên {self.session.session_name}: {self._frames} khung hình đã xử lý | "
+        print(f"\nPhiên {self.session.session_name}: {self._frames} khung hiển thị / "
+              f"{self.worker.processed} khung nhận diện | "
               f"{self.session.counts()} | người lạ: {self.session.unknown_count()}")
         print(f"Đã xuất: {csv_paths[0]} | {csv_paths[1]} | {xlsx_path}", flush=True)
         if self.args.stats:
